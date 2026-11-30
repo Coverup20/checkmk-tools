@@ -75,3 +75,6 @@ script-tools/full/sync_update/dist/
 # Local test tooling (workstation only, not part of the public repo)
 /test/pruner/
 /test/setup-stunnel-agent.*
+
+# Separate private repository (working copy)
+va-evo/
