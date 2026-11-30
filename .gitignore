@@ -71,3 +71,7 @@ script-tools/full/sync_update/dist/
 /var/
 /*.tar
 /_scratch/
+
+# Local test tooling (workstation only, not part of the public repo)
+/test/pruner/
+/test/setup-stunnel-agent.*
