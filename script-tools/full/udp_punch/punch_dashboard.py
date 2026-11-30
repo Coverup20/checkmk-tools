@@ -30,13 +30,17 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 CONFIG_DIR = "/etc/cmk-punch"
 CODE_PATH = "/opt/cmk-punch/punch_peer.py"
 AGENT_CLIENT = "/usr/local/lib/cmk-punch/cmk_punch_agent.py"
 SITE_USER = "monitoring"
 JOURNAL_SINCE = "-30 days"
+# How old a peer report may be and still count as evidence of a live session.
+# The peer sends one every 30 s; ten intervals tolerate a hiccup without
+# masking a tunnel that is really down.
+PEER_STATUS_FRESH = 300
 MARKERS = ("session established with|dropping keys|"
            "exiting so the service can restart|cmk-punch p[0-9]+ starting|"
            "peer real address")
@@ -202,10 +206,20 @@ def read_state(state_dir):
     return out
 
 
-def classify(active, summary):
-    """up / down / restarting / unknown from unit state and journal."""
+def classify(active, summary, peer_status=None, peer_status_age=None):
+    """up / down / restarting / unknown from unit state, peer status and journal.
+
+    The peer's own report is the strongest signal: the journal may have rotated
+    away the handshake of a session that is perfectly alive, and treating that
+    as "unknown" turns a healthy tunnel into an UNKNOWN service.
+    """
     if active != "active":
         return "restarting" if summary["restart_at"] is not None else "down"
+    if (isinstance(peer_status, dict)
+            and peer_status.get("session") is True
+            and peer_status_age is not None
+            and peer_status_age <= PEER_STATUS_FRESH):
+        return "up"
     handshake = summary["handshake_at"]
     if not isinstance(handshake, float):
         if any(summary[key] is not None
@@ -242,7 +256,7 @@ def collect(config_dir=CONFIG_DIR):
             "socket": inst["socket"],
             "active": active,
             "restarts": unit_restarts(inst["unit"]),
-            "status": classify(active, summary),
+            "status": classify(active, summary, peer_status, peer_status_age),
             "peer": summary["peer"],
             "real_ip": state["real_ip"] or summary["real_ip"],
             "real_ip_age": state["real_ip_age"],
