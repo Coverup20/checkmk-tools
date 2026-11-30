@@ -18,7 +18,7 @@ Options:
     --all Install all scripts without asking
     --system TYPE Force system type (ns7, ns8, proxmox, ubuntu)
 
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import sys
 import os
@@ -31,7 +31,7 @@ from pathlib import Path
 TARGET_DIR = Path("/usr/lib/check_mk_agent/local")
 DEFAULT_REPO_PATHS = [
     Path("/opt/checkmk-tools"),
-    Path("/root/checkmk-tools"),
+    Path("/root/workspace/checkmk-tools"),
     Path.home() / "checkmk-tools"
 ]
 
