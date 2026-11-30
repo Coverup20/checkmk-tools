@@ -70,3 +70,4 @@ script-tools/full/sync_update/dist/
 /tmp/
 /var/
 /*.tar
+/_scratch/
