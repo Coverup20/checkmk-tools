@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 STATUS_FILE = "/var/lib/cmk-punch-dashboard/status.json"
 MAX_AGE_S = 300
 
@@ -59,8 +59,18 @@ def render(data):
         restarts = row.get("restarts")
         perf_age = session_age if isinstance(session_age, int) else -1
         perf_restarts = restarts if isinstance(restarts, int) else -1
+        # The journal may have rotated away the handshake event while the peer
+        # keeps reporting a live session: say so instead of "no session".
+        peer_status = row.get("peer_status") or {}
+        peer_age = row.get("peer_status_age")
+        if isinstance(session_age, int):
+            session_text = age_text(session_age)
+        elif peer_status.get("session") is True and isinstance(peer_age, int):
+            session_text = "live per peer report %ds ago" % peer_age
+        else:
+            session_text = age_text(session_age)
         message = "peer %s, session %s, restarts %s" % (
-            peer, age_text(session_age),
+            peer, session_text,
             restarts if isinstance(restarts, int) else "-")
         lines.append('%d "UDP punch %s" session_age=%d restarts=%d %s'
                      % (state, row.get("instance"), perf_age,
