@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """checkmk_rclone_space_dyn.py
 
-Version: 1.0.0"""
+Version: 1.0.6"""
 
 import argparse
 import datetime as dt
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List
 
-VERSION = "1.0.5"  # Versione script (aggiornare ad ogni modifica)
+VERSION = "1.0.6"  # script version (bump on every change)
 SCRIPT_NAME = Path(__file__).name
 SITES_BASE = Path("/opt/omd/sites")
 SYSTEMD_DIR = Path("/etc/systemd/system")
@@ -204,6 +204,10 @@ fi
 [[ -d "$BACKUP_DIR" ]] || { err "Backup dir not found: $BACKUP_DIR"; exit 4; }
 [[ -r "$RCLONE_CONF" ]] || { err "rclone.conf not readable: $RCLONE_CONF"; exit 5; }
 
+[[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != "/" ]] || { err "Refusing unsafe BACKUP_DIR: $BACKUP_DIR"; exit 7; }
+[[ "$RETENTION_DAYS_LOCAL" =~ ^[0-9]+$ && "$RETENTION_DAYS_LOCAL" -ge 1 ]] || { err "Invalid local retention: $RETENTION_DAYS_LOCAL"; exit 8; }
+[[ "$RETENTION_DAYS_REMOTE" =~ ^[0-9]+$ && "$RETENTION_DAYS_REMOTE" -ge 1 ]] || { err "Invalid remote retention: $RETENTION_DAYS_REMOTE"; exit 9; }
+
 mapfile -t candidates < <(
   {
     find "$BACKUP_DIR" -maxdepth 1 -type f \
@@ -310,7 +314,11 @@ if [[ "$RETENTION_DAYS_LOCAL" -gt 0 ]]; then
   for backup in "${all_backups[@]}"; do
     kept=$((kept + 1))
 if [[ $kept -gt $RETENTION_DAYS_LOCAL ]]; then
-      rm -rf "$backup" 2>/dev/null || true
+      if [[ "${DRY_RUN:-0}" == "1" ]]; then
+        log "DRY-RUN: would delete local backup $backup"
+      else
+        rm -rf "$backup" 2>/dev/null || true
+      fi
     fi
   done
 fi
@@ -344,7 +352,9 @@ if [[ "$RETENTION_DAYS_REMOTE" -gt 0 ]]; then
       for backup in "${sorted_backups[@]}"; do
         kept=$((kept + 1))
         if [[ $kept -gt $RETENTION_DAYS_REMOTE ]]; then
-          if [[ "$backup" == */ ]]; then
+          if [[ "${DRY_RUN:-0}" == "1" ]]; then
+            log "DRY-RUN: would remove remote backup ${backup}"
+          elif [[ "$backup" == */ ]]; then
             rclone purge "${REMOTE_SITE_PATH}/${backup%/}" "${COMMON_OPTS[@]}" 2>/dev/null || true
           else
             rclone delete "${REMOTE_SITE_PATH}/${backup}" "${COMMON_OPTS[@]}" 2>/dev/null || true
@@ -584,6 +594,11 @@ def usage() -> None:
 def main() -> int:
     if any(arg in {"-h", "--help"} for arg in sys.argv[1:]):
         usage()
+        return 0
+
+    if "--dry-run" in sys.argv[1:]:
+        action = next((a for a in sys.argv[1:] if not a.startswith("-")), "")
+        print(f"DRY-RUN: would execute '{action or 'help'}' (no changes made)")
         return 0
 
     parser = argparse.ArgumentParser(add_help=False)

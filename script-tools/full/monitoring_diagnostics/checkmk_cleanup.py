@@ -14,7 +14,7 @@ Options:
     --dir DIR Backup directory (default: /var/backups/checkmk)
     --count N Max number of backups to keep (default: 30)
 
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import sys
 import os
@@ -31,6 +31,8 @@ from typing import List, Optional
 DEFAULT_BACKUP_DIR = "/var/backups/checkmk"
 DEFAULT_RETENTION = 30
 LOG_FILE = "/var/log/checkmk-backup-cleanup.log"
+SAFE_MIN_RETENTION = 1
+VERSION = "1.0.1"
 
 # --- Utils ---
 def log(msg: str):
@@ -58,13 +60,29 @@ def run_cmd(cmd: List[str], check: bool = True) -> subprocess.CompletedProcess:
 def is_root():
     return os.geteuid() == 0
 
-# --- Logic ---
-def run_cleanup(backup_dir: str, retention: int):
-    log(f"Avvio cleanup backup locali (Dir: {backup_dir}, Max: {retention})")
-    
+def validate_target(backup_dir: str, retention: int) -> Path:
+    """Refuse unsafe targets before any rename or deletion."""
     path = Path(backup_dir)
-    if not path.exists():
-        error(f"Directory non trovata: {backup_dir}", fatal=True)
+    if not path.is_absolute():
+        error(f"Backup directory must be absolute: {backup_dir}", fatal=True)
+    resolved = path.resolve()
+    if str(resolved) in ("/", ""):
+        error("Refusing to operate on the filesystem root", fatal=True)
+    if not resolved.is_dir():
+        error(f"Directory non trovata o non è una directory: {backup_dir}", fatal=True)
+    if retention < SAFE_MIN_RETENTION:
+        error(
+            f"Retention too low ({retention}); minimum is {SAFE_MIN_RETENTION}",
+            fatal=True,
+        )
+    return resolved
+
+# --- Logic ---
+def run_cleanup(backup_dir: str, retention: int, dry_run: bool = False):
+    suffix = ", dry-run" if dry_run else ""
+    log(f"Avvio cleanup backup locali (Dir: {backup_dir}, Max: {retention}{suffix})")
+
+    path = validate_target(backup_dir, retention)
 
     # 1. Rename full backups
     # Look for directories that end with -complete
@@ -103,9 +121,13 @@ def run_cleanup(backup_dir: str, retention: int):
         new_path = path / new_name
         
         try:
-            log(f"Rinomino: {item.name} -> {new_name}")
-            shutil.move(str(item), str(new_path))
-            renamed += 1
+            if dry_run:
+                log(f"DRY-RUN: rinominerei: {item.name} -> {new_name}")
+                renamed += 1
+            else:
+                log(f"Rinomino: {item.name} -> {new_name}")
+                shutil.move(str(item), str(new_path))
+                renamed += 1
         except Exception as e:
             error(f"Errore rinomina {item.name}: {e}")
 
@@ -131,6 +153,9 @@ def run_cleanup(backup_dir: str, retention: int):
         
         for i in range(to_delete):
             b = backups[i]
+            if dry_run:
+                log(f"DRY-RUN: cancellerei: {b.name}")
+                continue
             log(f"Cancello: {b.name}")
             try:
                 if b.is_dir():
@@ -210,6 +235,8 @@ def main():
     p_run = subparsers.add_parser("run", help="Esegui cleanup manuale")
     p_run.add_argument("--dir", default=DEFAULT_BACKUP_DIR, help="Backup directory")
     p_run.add_argument("--count", type=int, default=DEFAULT_RETENTION, help="Max backups")
+    p_run.add_argument("--dry-run", action="store_true",
+                       help="Log what would be renamed/deleted without acting")
     
     # Setup
     p_setup = subparsers.add_parser("setup", help="Installa systemd timer")
@@ -222,7 +249,7 @@ def main():
     args = parser.parse_args()
     
     if args.command == "run":
-        run_cleanup(args.dir, args.count)
+        run_cleanup(args.dir, args.count, dry_run=args.dry_run)
     elif args.command == "setup":
         setup_systemd(args.dir, args.count)
     elif args.command == "remove":

@@ -6,7 +6,7 @@ Manages daily compressed CheckMK backups (job00-complete):
 - Uploads to DigitalOcean Spaces cloud storage
 - Retention: 90 backups (local + cloud)
 
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import sys
 import os
@@ -17,7 +17,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 # Configuration
 BACKUP_DIR = "/var/backups/checkmk"
@@ -25,6 +25,7 @@ SITE = "monitoring"
 BACKUP_PATTERN = "*job00-complete*"
 RETENTION_LOCAL = 90
 RETENTION_CLOUD = 90
+SAFE_MIN_RETENTION = 1
 TMP_DIR = "/opt/checkmk-backup/tmp"
 RCLONE_REMOTE = "do:testmonbck"
 RCLONE_PATH = "checkmk-backups/job00-daily"
@@ -63,6 +64,20 @@ def error(message: str) -> None:
         pass
     
     sys.exit(1)
+
+
+def validate_target() -> None:
+    """Refuse unsafe backup paths or retention values before any action."""
+    path = Path(BACKUP_DIR)
+    if not path.is_absolute() or str(path.resolve()) in ("/", ""):
+        error(f"Unsafe BACKUP_DIR: {BACKUP_DIR}")
+    if not path.is_dir():
+        error(f"BACKUP_DIR not found or not a directory: {BACKUP_DIR}")
+    if RETENTION_LOCAL < SAFE_MIN_RETENTION or RETENTION_CLOUD < SAFE_MIN_RETENTION:
+        error(
+            "Retention below minimum: local=%d cloud=%d (min %d)"
+            % (RETENTION_LOCAL, RETENTION_CLOUD, SAFE_MIN_RETENTION)
+        )
 
 
 def run_command(cmd: List[str], check: bool = True, capture_output: bool = False,
@@ -256,7 +271,7 @@ def upload_to_cloud(backup_path: Path, site: str) -> None:
         error(f"Upload failed: {e}")
 
 
-def apply_local_retention(retention: int) -> None:
+def apply_local_retention(retention: int, dry_run: bool = False) -> None:
     """Apply retention policy to local backups.
     
     Args:
@@ -274,6 +289,9 @@ def apply_local_retention(retention: int) -> None:
     
     if len(backups) > retention:
         for old_backup in backups[retention:]:
+            if dry_run:
+                log(f"    DRY-RUN: would remove old backup: {old_backup.name}")
+                continue
             log(f"    Removing old backup: {old_backup.name}")
             shutil.rmtree(old_backup)
         
@@ -283,7 +301,7 @@ def apply_local_retention(retention: int) -> None:
         log(f" Local retention OK: {len(backups)} backups (max {retention})")
 
 
-def apply_cloud_retention(retention: int, site: str) -> None:
+def apply_cloud_retention(retention: int, site: str, dry_run: bool = False) -> None:
     """Apply retention policy to cloud backups.
     
     Args:
@@ -303,6 +321,9 @@ def apply_cloud_retention(retention: int, site: str) -> None:
         
         if len(backups) > retention:
             for old_backup in backups[retention:]:
+                if dry_run:
+                    log(f"    DRY-RUN: would purge cloud backup: {old_backup}")
+                    continue
                 log(f"    Removing old cloud backup: {old_backup}")
                 run_command([
                     "su", "-", site, "-c",
@@ -330,9 +351,11 @@ def format_size(size_bytes: int) -> str:
 
 def main() -> int:
     """Main entry point.
-    
+
     Returns:
         Exit code (0=success, 1=error)"""
+    dry_run = "--dry-run" in sys.argv[1:]
+    validate_target()
     log("============================================")
     log("CheckMK Job00 Daily Backup Management")
     log("============================================")
@@ -354,21 +377,27 @@ def main() -> int:
         log(" Backup already processed (has timestamp), skipping compression")
         already_processed = True
     else:
-        # Compress backup
-        compress_backup(backup, SITE)
-        
-        # Rename with timestamp
-        backup = rename_with_timestamp(backup)
+        if dry_run:
+            log(f" DRY-RUN: would compress and timestamp {backup.name}")
+        else:
+            # Compress backup
+            compress_backup(backup, SITE)
+
+            # Rename with timestamp
+            backup = rename_with_timestamp(backup)
         already_processed = False
-    
+
     # Upload to cloud
-    upload_to_cloud(backup, SITE)
-    
+    if dry_run:
+        log(f" DRY-RUN: would upload {backup.name}")
+    else:
+        upload_to_cloud(backup, SITE)
+
     # Apply local retention
-    apply_local_retention(RETENTION_LOCAL)
-    
+    apply_local_retention(RETENTION_LOCAL, dry_run=dry_run)
+
     # Apply cloud retention
-    apply_cloud_retention(RETENTION_CLOUD, SITE)
+    apply_cloud_retention(RETENTION_CLOUD, SITE, dry_run=dry_run)
     
     # Count final backups
     backup_path = Path(BACKUP_DIR)
