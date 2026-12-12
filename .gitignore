@@ -72,6 +72,9 @@ script-tools/full/sync_update/dist/
 /*.tar
 /_scratch/
 
+# graphify knowledge-graph output
+/graphify-out/
+
 # Local test tooling (workstation only, not part of the public repo)
 /test/pruner/
 /test/setup-stunnel-agent.*

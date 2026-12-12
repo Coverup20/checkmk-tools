@@ -11,7 +11,7 @@ Commands:
   run - Run cleanup manually
   remove - Remove automatic cleanup
   
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import sys
 import os
@@ -23,10 +23,11 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional, Tuple, List
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 DEFAULT_BACKUP_DIR = "/var/backups/checkmk"
 DEFAULT_RETENTION_DAYS = 30
 LOGFILE = "/var/log/checkmk-backup-cleanup.log"
+SAFE_MIN_RETENTION = 1
 
 
 def log(message: str) -> None:
@@ -74,6 +75,23 @@ def need_root() -> None:
     """Check if running as root, exit if not."""
     if os.geteuid() != 0:
         die("This script must be run as root.")
+
+
+def validate_target(backup_dir: str, retention_days: int) -> Path:
+    """Refuse unsafe targets before any rename or deletion."""
+    path = Path(backup_dir)
+    if not path.is_absolute():
+        die(f"Backup directory must be absolute: {backup_dir}")
+    resolved = path.resolve()
+    if str(resolved) in ("/", ""):
+        die("Refusing to operate on the filesystem root")
+    if not resolved.is_dir():
+        die(f"Backup directory not found or not a directory: {backup_dir}")
+    if retention_days < SAFE_MIN_RETENTION:
+        die(
+            f"Retention too low ({retention_days}); minimum is {SAFE_MIN_RETENTION}"
+        )
+    return resolved
 
 
 def prompt_default(prompt: str, default: str) -> str:
@@ -130,20 +148,18 @@ def get_backup_size(path: Path) -> int:
         return 0
 
 
-def cleanup_backups(backup_dir: str, retention_days: int) -> None:
+def cleanup_backups(backup_dir: str, retention_days: int, dry_run: bool = False) -> None:
     """Perform backup cleanup: rename complete backups and apply retention.
-    
+
     Args:
         backup_dir: Directory containing backups
-        retention_days: Maximum number of backups to keep"""
+        retention_days: Maximum number of backups to keep
+        dry_run: Log intended actions without renaming or deleting"""
     log("Starting backup rename and retention check (local backup)")
     log(f"Backup directory: {backup_dir}")
-    log(f"Max backups to keep: {retention_days}")
-    
-    backup_path = Path(backup_dir)
-    if not backup_path.exists():
-        err(f"Backup directory not found: {backup_dir}")
-        return
+    log(f"Max backups to keep: {retention_days}{' (dry-run)' if dry_run else ''}")
+
+    backup_path = validate_target(backup_dir, retention_days)
     
     # Count backups before processing
     all_items = list(backup_path.iterdir())
@@ -184,6 +200,10 @@ def cleanup_backups(backup_dir: str, retention_days: int) -> None:
                 new_name = f"{item.name}-{timestamp}"
                 new_path = backup_path / new_name
                 
+                if dry_run:
+                    log(f"DRY-RUN: would rename {item.name} -> {new_name}")
+                    renamed += 1
+                    continue
                 log(f"Renaming: {item.name} -> {new_name} (age: {age_seconds}s, size: {backup_size} bytes)")
                 try:
                     item.rename(new_path)
@@ -214,6 +234,10 @@ def cleanup_backups(backup_dir: str, retention_days: int) -> None:
         
         deleted = 0
         for backup in valid_backups[:to_delete]:
+            if dry_run:
+                log(f"DRY-RUN: would delete {backup.name}")
+                deleted += 1
+                continue
             log(f"Deleting old backup: {backup.name}")
             try:
                 if backup.is_dir():
@@ -224,7 +248,10 @@ def cleanup_backups(backup_dir: str, retention_days: int) -> None:
             except Exception as e:
                 err(f"Failed to delete {backup.name}: {e}")
         
-        log(f"Deleted {deleted} old backup(s)")
+        if dry_run:
+            log(f"DRY-RUN: would delete {deleted} old backup(s)")
+        else:
+            log(f"Deleted {deleted} old backup(s)")
     else:
         log("Backup count within retention limit, no deletion needed")
     
@@ -352,7 +379,7 @@ WantedBy=timers.target"""
     log(f"  Remove cleanup:         {sys.argv[0]} remove")
 
 
-def run() -> None:
+def run(dry_run: bool = False) -> None:
     """Run cleanup manually (reads config from systemd service if exists)."""
     need_root()
     
@@ -382,16 +409,17 @@ def run() -> None:
         except ValueError:
             die(f"Invalid retention count: {retention_days_str}")
     
-    cleanup_backups(backup_dir, retention_days)
+    cleanup_backups(backup_dir, retention_days, dry_run=dry_run)
 
 
-def run_internal(backup_dir: str, retention_days: int) -> None:
+def run_internal(backup_dir: str, retention_days: int, dry_run: bool = False) -> None:
     """Run cleanup internally (called by systemd service).
-    
+
     Args:
         backup_dir: Backup directory path
-        retention_days: Number of backups to keep"""
-    cleanup_backups(backup_dir, retention_days)
+        retention_days: Number of backups to keep
+        dry_run: Log intended actions without renaming or deleting"""
+    cleanup_backups(backup_dir, retention_days, dry_run=dry_run)
 
 
 def remove() -> None:
@@ -461,17 +489,19 @@ def main() -> int:
         return 1
     
     command = sys.argv[1]
-    
+    dry_run = "--dry-run" in sys.argv[2:]
+
     if command == "setup":
         setup()
     elif command == "run":
-        run()
+        run(dry_run=dry_run)
     elif command == "run-internal":
-        if len(sys.argv) < 4:
+        positional = [a for a in sys.argv[2:] if a != "--dry-run"]
+        if len(positional) < 2:
             die("run-internal requires backup_dir and retention_days")
-        backup_dir = sys.argv[2]
-        retention_days = int(sys.argv[3])
-        run_internal(backup_dir, retention_days)
+        backup_dir = positional[0]
+        retention_days = int(positional[1])
+        run_internal(backup_dir, retention_days, dry_run=dry_run)
     elif command == "remove":
         remove()
     elif command in ["-h", "--help", "help"]:

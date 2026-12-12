@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """checkmk_rclone_spaces.py
 
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import argparse
 import datetime as dt
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 DEFAULT_REMOTE = "do:testmonbck"
 DEFAULT_EXTERNAL_MOUNT_BASE = "/mnt/checkmk-spaces"
@@ -572,6 +572,11 @@ def usage() -> None:
 def main() -> int:
     if any(arg in {"-h", "--help"} for arg in sys.argv[1:]):
         usage()
+        return 0
+
+    if "--dry-run" in sys.argv[1:]:
+        action = next((a for a in sys.argv[1:] if not a.startswith("-")), "")
+        print(f"DRY-RUN: would execute '{action or 'help'}' (no changes made)")
         return 0
 
     parser = argparse.ArgumentParser(add_help=False)

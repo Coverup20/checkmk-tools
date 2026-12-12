@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """checkmk_rclone_space_pers.py
 
-Version: 1.0.0"""
+Version: 1.0.1"""
 
 import argparse
 import datetime as dt
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 DEFAULT_REMOTE = "do:testmonbck"
 DEFAULT_EXTERNAL_MOUNT_BASE = "/mnt/checkmk-spaces"
@@ -370,6 +370,12 @@ if [[ ! -d "$MOUNTPOINT" ]]; then
   exit 1
 fi
 
+[[ "$MOUNTPOINT" == "/" ]] && { log "ERROR: refusing to use / as mountpoint"; exit 1; }
+[[ "$RETENTION_DAYS" =~ ^[0-9]+$ && "$RETENTION_DAYS" -ge 1 ]] || {
+  log "ERROR: invalid retention days: $RETENTION_DAYS"
+  exit 1
+}
+
 RENAMED=0
 while IFS= read -r -d '' backup; do
   BACKUP_NAME="$(basename "$backup")"
@@ -393,16 +399,26 @@ while IFS= read -r -d '' backup; do
     MTIME=$(stat -c %Y "$backup" 2>/dev/null || echo "0")
     TIMESTAMP=$(date -d "@${MTIME}" '+%Y-%m-%d-%Hh%M' 2>/dev/null || date '+%Y-%m-%d-%Hh%M')
     NEW_PATH="${MOUNTPOINT}/${BACKUP_NAME}-${TIMESTAMP}"
-    mv "$backup" "$NEW_PATH" && RENAMED=$((RENAMED+1))
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then
+      log "DRY-RUN: would rename $backup -> $NEW_PATH"
+      RENAMED=$((RENAMED+1))
+    else
+      mv "$backup" "$NEW_PATH" && RENAMED=$((RENAMED+1))
+    fi
   fi
 done < <(find "$MOUNTPOINT" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) -name 'Check_MK-*' -print0 2>/dev/null)
 
 DELETED=0
 while IFS= read -r -d '' backup; do
-  rm -rf "$backup" && DELETED=$((DELETED+1))
+  if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    log "DRY-RUN: would delete $backup"
+    DELETED=$((DELETED+1))
+  else
+    rm -rf "$backup" && DELETED=$((DELETED+1))
+  fi
 done < <(find "$MOUNTPOINT" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) -mtime +${RETENTION_DAYS} -print0 2>/dev/null)
 
-log "Renamed $RENAMED backup(s), deleted $DELETED backup(s).""""
+log "Renamed $RENAMED backup(s), deleted $DELETED backup(s).";"""
     cleanup_script.write_text(script, encoding="utf-8")
     cleanup_script.chmod(0o755)
 
@@ -447,7 +463,7 @@ while IFS= read -r -d '' backup; do
   fi
 done < <(find "$MOUNTPOINT" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) -name 'Check_MK-*' ! -name '*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*' -print0 2>/dev/null)
 
-[[ $RENAMED -gt 0 ]] && log "Renamed $RENAMED backup(s)" || log "No backups to rename""""
+[[ $RENAMED -gt 0 ]] && log "Renamed $RENAMED backup(s)" || log "No backups to rename";"""
     rename_script.write_text(rename_body, encoding="utf-8")
     rename_script.chmod(0o755)
 
@@ -746,6 +762,11 @@ def usage() -> None:
 def main() -> int:
     if any(arg in {"-h", "--help"} for arg in sys.argv[1:]):
         usage()
+        return 0
+
+    if "--dry-run" in sys.argv[1:]:
+        action = next((a for a in sys.argv[1:] if not a.startswith("-")), "")
+        print(f"DRY-RUN: would execute '{action or 'help'}' (no changes made)")
         return 0
 
     parser = argparse.ArgumentParser(add_help=False)

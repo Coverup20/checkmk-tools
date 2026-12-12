@@ -23,7 +23,7 @@ Environment Variables:
   OPENWRT_REPO_BASE OpenWrt base repository for dynamic download
   OPENWRT_REPO_PACKAGES OpenWrt packages repository for dynamic download
 
-Version: 2.3.0"""
+Version: 2.4.1"""
 
 import gzip as _gzip
 import io
@@ -35,7 +35,7 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 
 # ---------------------------------------------------------------------------
 # Costanti
@@ -663,6 +663,11 @@ def main() -> int:
 
     if "-h" in args or "--help" in args:
         usage()
+        return 0
+
+    if "--dry-run" in args:
+        action = "uninstall" if "--uninstall" in args else "install"
+        print(f"DRY-RUN: would run {action} (no files, packages, services or config changed)")
         return 0
 
     if not is_root():
