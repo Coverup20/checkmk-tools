@@ -153,7 +153,8 @@ for entry in "${candidates[@]}"; do
   PUSHED=$((PUSHED + 1))
 done
 
-log "Total backups pushed this run: $PUSHED""""
+log "Total backups pushed this run: $PUSHED"
+"""
 
 def main():
     if not os.path.exists(WRAPPER_PATH):

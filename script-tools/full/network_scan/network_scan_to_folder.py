@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Optional
 
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 
 WATO_BASE = "/omd/sites/monitoring/etc/check_mk/conf.d/wato"
 
@@ -39,7 +39,8 @@ def ping(ip: str) -> bool:
 def reverse_dns(ip: str) -> Optional[str]:
     """Reverse DNS via resolvectl (use systemd-resolved, works with AD).
     
-    resolvectl output format: "IP: HOSTNAME.domain -- link: iface""""
+    resolvectl output format: "IP: HOSTNAME.domain -- link: iface"
+    """
     try:
         r = subprocess.run(
             ["resolvectl", "query", ip],
