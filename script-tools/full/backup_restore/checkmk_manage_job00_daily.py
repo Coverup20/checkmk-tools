@@ -6,10 +6,13 @@ Manages daily compressed CheckMK backups (job00-complete):
 - Uploads to DigitalOcean Spaces cloud storage
 - Retention: 90 backups (local + cloud)
 
-Version: 1.0.1"""
+Version: 1.0.2"""
 
 import sys
 import os
+import json
+import hashlib
+import socket
 import subprocess
 import shutil
 import re
@@ -17,7 +20,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 # Configuration
 BACKUP_DIR = "/var/backups/checkmk"
@@ -28,8 +31,10 @@ RETENTION_CLOUD = 90
 SAFE_MIN_RETENTION = 1
 TMP_DIR = "/opt/checkmk-backup/tmp"
 RCLONE_REMOTE = "do:testmonbck"
-RCLONE_PATH = "checkmk-backups/job00-daily"
+RCLONE_PATH = f"checkmk-backups/job00-daily/{socket.gethostname()}"
 LOG_FILE = "/var/log/checkmk-backup-job00.log"
+PROCESSED_MARKER = ".job00-processed"
+TIMESTAMP_RE = re.compile(r'-\d{4}-\d{2}-\d{2}-\d{2}h\d{2}$')
 
 
 def log(message: str) -> None:
@@ -117,25 +122,34 @@ def check_dependencies() -> None:
         error("tar not found")
 
 
-def find_unprocessed_backup() -> Optional[Path]:
-    """Find job00-complete backup without timestamp (unprocessed).
-    
+def find_unprocessed_backups() -> List[Path]:
+    """Find job00-complete backups not yet processed (no marker file).
+
+    CheckMK mkbackup creates the directory without a timestamp, but the cloud
+    push wrapper renames it within minutes, so the timestamped name must be
+    accepted as well.
+
     Returns:
-        Path to backup or None if not found"""
+        List of backup paths, oldest first"""
     log(" Searching for unprocessed job00-complete backup...")
-    
+
     backup_path = Path(BACKUP_DIR)
     if not backup_path.exists():
-        return None
-    
-    # Find backup without timestamp pattern (YYYY-MM-DD-HHhMM)
+        return []
+
+    candidates = []
     for item in backup_path.iterdir():
-        if item.is_dir() and "job00-complete" in item.name:
-            # Check if it doesn't have timestamp
-            if not re.search(r'-\d{4}-\d{2}-\d{2}-\d{2}h\d{2}$', item.name):
-                return item
-    
-    return None
+        if not item.is_dir() or "job00-complete" not in item.name:
+            continue
+        if (item / PROCESSED_MARKER).exists():
+            continue
+        if not (item / f"site-{SITE}.tar.gz").exists():
+            log(f"  Skipping {item.name}: site-{SITE}.tar.gz not found")
+            continue
+        candidates.append(item)
+
+    candidates.sort(key=lambda p: p.stat().st_mtime)
+    return candidates
 
 
 def compress_backup(backup_path: Path, site: str) -> Tuple[str, str]:
@@ -220,8 +234,40 @@ def compress_backup(backup_path: Path, site: str) -> Tuple[str, str]:
         os.chmod(site_tar, 0o600)
     except Exception:
         pass
-    
+
+    update_backup_info(backup_path, site_tar)
+
     return original_size_hr, compressed_size_hr
+
+
+def update_backup_info(backup_path: Path, site_tar: Path) -> None:
+    """Update mkbackup.info size and checksum after compression.
+
+    CheckMK verifies the archive checksum recorded in mkbackup.info on
+    restore, so the compressed archive must be reflected there."""
+    info_path = backup_path / "mkbackup.info"
+    if not info_path.exists():
+        return
+
+    try:
+        with open(info_path, "r") as f:
+            info = json.load(f)
+
+        digest = hashlib.md5()
+        with open(site_tar, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+
+        size = site_tar.stat().st_size
+        info["files"][0][1] = size
+        info["files"][0][2] = digest.hexdigest()
+        info["size"] = size
+
+        with open(info_path, "w") as f:
+            json.dump(info, f, sort_keys=True, indent=4, separators=(",", ": "))
+        log("   Updated mkbackup.info size and checksum")
+    except Exception as e:
+        log(f"   WARNING: could not update mkbackup.info: {e}")
 
 
 def rename_with_timestamp(backup_path: Path) -> Path:
@@ -301,24 +347,34 @@ def apply_local_retention(retention: int, dry_run: bool = False) -> None:
         log(f" Local retention OK: {len(backups)} backups (max {retention})")
 
 
+def list_cloud_backups(site: str) -> List[str]:
+    """List cloud backup directories, newest name first (empty if none)."""
+    result = run_command([
+        "su", "-", site, "-c",
+        f"rclone lsf '{RCLONE_REMOTE}/{RCLONE_PATH}/' --dirs-only "
+        f"--config=$HOME/.config/rclone/rclone.conf"
+    ], check=False, capture_output=True)
+
+    if result.returncode != 0:
+        return []
+
+    return sorted(
+        [b.strip().rstrip("/") for b in result.stdout.split('\n') if b.strip()],
+        reverse=True
+    )
+
+
 def apply_cloud_retention(retention: int, site: str, dry_run: bool = False) -> None:
     """Apply retention policy to cloud backups.
-    
+
     Args:
         retention: Number of backups to keep
         site: Site name"""
     log(f"  Applying cloud retention (keep last {retention})...")
-    
+
     try:
-        # List cloud backups
-        result = run_command([
-            "su", "-", site, "-c",
-            f"rclone lsf '{RCLONE_REMOTE}/{RCLONE_PATH}/' --dirs-only "
-            f"--config=$HOME/.config/rclone/rclone.conf"
-        ], capture_output=True)
-        
-        backups = sorted([b.strip() for b in result.stdout.split('\n') if b.strip()], reverse=True)
-        
+        backups = list_cloud_backups(site)
+
         if len(backups) > retention:
             for old_backup in backups[retention:]:
                 if dry_run:
@@ -330,12 +386,12 @@ def apply_cloud_retention(retention: int, site: str, dry_run: bool = False) -> N
                     f"rclone purge '{RCLONE_REMOTE}/{RCLONE_PATH}/{old_backup}' "
                     f"--config=$HOME/.config/rclone/rclone.conf"
                 ], capture_output=True)
-            
+
             removed = len(backups) - retention
             log(f" Cloud retention applied: removed {removed} old backups")
         else:
             log(f" Cloud retention OK: {len(backups)} backups (max {retention})")
-    
+
     except Exception as e:
         error(f"Cloud retention failed: {e}")
 
@@ -363,65 +419,61 @@ def main() -> int:
     # Check dependencies
     check_dependencies()
     
-    # Find unprocessed backup
-    backup = find_unprocessed_backup()
-    
-    if not backup:
+    # Find unprocessed backups
+    backups = find_unprocessed_backups()
+
+    if not backups:
         log("  No job00-complete backup found, exiting")
         return 0
-    
-    log(f" Found: {backup.name}")
-    
-    # Check if already processed (has timestamp)
-    if re.search(r'-\d{4}-\d{2}-\d{2}-\d{2}h\d{2}$', backup.name):
-        log(" Backup already processed (has timestamp), skipping compression")
-        already_processed = True
-    else:
+
+    processed: List[Path] = []
+    for backup in backups:
+        log(f" Found: {backup.name}")
+
         if dry_run:
-            log(f" DRY-RUN: would compress and timestamp {backup.name}")
-        else:
-            # Compress backup
-            compress_backup(backup, SITE)
+            log(f" DRY-RUN: would compress {backup.name}")
+            if not TIMESTAMP_RE.search(backup.name):
+                log(f" DRY-RUN: would rename {backup.name} with timestamp")
+            log(f" DRY-RUN: would upload {backup.name}")
+            processed.append(backup)
+            continue
 
-            # Rename with timestamp
+        # Compress backup
+        compress_backup(backup, SITE)
+
+        # Rename with timestamp only when CheckMK/wrapper did not already do it
+        if not TIMESTAMP_RE.search(backup.name):
             backup = rename_with_timestamp(backup)
-        already_processed = False
 
-    # Upload to cloud
-    if dry_run:
-        log(f" DRY-RUN: would upload {backup.name}")
-    else:
+        # Upload to cloud
         upload_to_cloud(backup, SITE)
+
+        # Mark as processed
+        (backup / PROCESSED_MARKER).write_text(
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n"
+        )
+        processed.append(backup)
 
     # Apply local retention
     apply_local_retention(RETENTION_LOCAL, dry_run=dry_run)
 
     # Apply cloud retention
     apply_cloud_retention(RETENTION_CLOUD, SITE, dry_run=dry_run)
-    
+
     # Count final backups
     backup_path = Path(BACKUP_DIR)
     local_count = len([b for b in backup_path.iterdir() if b.is_dir() and "job00-complete" in b.name])
-    
-    # Get cloud count
-    try:
-        result = run_command([
-            "su", "-", SITE, "-c",
-            f"rclone lsf '{RCLONE_REMOTE}/{RCLONE_PATH}/' --dirs-only "
-            f"--config=$HOME/.config/rclone/rclone.conf"
-        ], capture_output=True)
-        cloud_count = len([b.strip() for b in result.stdout.split('\n') if b.strip()])
-    except Exception:
-        cloud_count = 0
-    
+    cloud_count = len(list_cloud_backups(SITE))
+
     log("============================================")
     log(" Job00 Daily Backup Management Completed")
     log("============================================")
-    log(f"Backup: {backup.name}")
+    log(f"Backups processed: {len(processed)}")
+    log(f"Backup: {processed[-1].name}")
     log(f"Local backups: {local_count}/{RETENTION_LOCAL}")
     log(f"Cloud backups: {cloud_count}/{RETENTION_CLOUD}")
     log("============================================")
-    
+
     return 0
 
 
