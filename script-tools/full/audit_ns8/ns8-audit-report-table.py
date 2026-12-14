@@ -28,7 +28,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 
-VERSION = "2.12.1"
+VERSION = "2.12.2"
 MAX_PWD_AGE_DAYS = 42
 
 # Cache globale SID
@@ -167,7 +167,8 @@ def decode_access_mask(mask_str: str) -> str:
         mask_str: Hex mask (e.g., "0x001f01ff")
         
     Returns:
-        "RW" or "RO""""
+        "RW" or "RO"
+    """
     try:
         mask = int(mask_str, 16) if mask_str.startswith("0x") else int(mask_str)
         

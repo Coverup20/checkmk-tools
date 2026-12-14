@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """checkmk_rclone_space_dyn.py
 
-Version: 1.0.6"""
+Version: 1.0.7"""
 
 import argparse
 import datetime as dt
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List
 
-VERSION = "1.0.6"  # script version (bump on every change)
+VERSION = "1.0.7"  # script version (bump on every change)
 SCRIPT_NAME = Path(__file__).name
 SITES_BASE = Path("/opt/omd/sites")
 SYSTEMD_DIR = Path("/etc/systemd/system")
@@ -204,9 +204,9 @@ fi
 [[ -d "$BACKUP_DIR" ]] || { err "Backup dir not found: $BACKUP_DIR"; exit 4; }
 [[ -r "$RCLONE_CONF" ]] || { err "rclone.conf not readable: $RCLONE_CONF"; exit 5; }
 
-[[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != "/" ]] || { err "Refusing unsafe BACKUP_DIR: $BACKUP_DIR"; exit 7; }
-[[ "$RETENTION_DAYS_LOCAL" =~ ^[0-9]+$ && "$RETENTION_DAYS_LOCAL" -ge 1 ]] || { err "Invalid local retention: $RETENTION_DAYS_LOCAL"; exit 8; }
-[[ "$RETENTION_DAYS_REMOTE" =~ ^[0-9]+$ && "$RETENTION_DAYS_REMOTE" -ge 1 ]] || { err "Invalid remote retention: $RETENTION_DAYS_REMOTE"; exit 9; }
+[[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != "/" ]] || { err "Refusing unsafe BACKUP_DIR: $BACKUP_DIR"; exit 8; }
+[[ "$RETENTION_DAYS_LOCAL" =~ ^[0-9]+$ && "$RETENTION_DAYS_LOCAL" -ge 1 ]] || { err "Invalid local retention: $RETENTION_DAYS_LOCAL"; exit 9; }
+[[ "$RETENTION_DAYS_REMOTE" =~ ^[0-9]+$ && "$RETENTION_DAYS_REMOTE" -ge 1 ]] || { err "Invalid remote retention: $RETENTION_DAYS_REMOTE"; exit 10; }
 
 mapfile -t candidates < <(
   {
@@ -313,9 +313,9 @@ if [[ "$RETENTION_DAYS_LOCAL" -gt 0 ]]; then
   kept=0
   for backup in "${all_backups[@]}"; do
     kept=$((kept + 1))
-if [[ $kept -gt $RETENTION_DAYS_LOCAL ]]; then
+    if [[ $kept -gt $RETENTION_DAYS_LOCAL ]]; then
       if [[ "${DRY_RUN:-0}" == "1" ]]; then
-        log "DRY-RUN: would delete local backup $backup"
+        log "DRY-RUN: would remove old local backup: $(basename "$backup")"
       else
         rm -rf "$backup" 2>/dev/null || true
       fi
@@ -330,34 +330,36 @@ if [[ "$RETENTION_DAYS_REMOTE" -gt 0 ]]; then
   )
 
   if [[ ${#all_remote_backups[@]} -gt 0 ]]; then
-    # Sort by embedded timestamp (YYYY-MM-DD-HHhMM), not by full name - the raw
-    # name sorts by job-type label first (e.g. "job01" always lexically ahead
-    # of "job00"), which breaks chronological ordering across job types.
-    # Retention is applied PER JOB TYPE so job00 (daily) and job01 (weekly)
-    # each keep their own newest RETENTION_DAYS_REMOTE backups independently -
-    # otherwise a high-frequency job type permanently evicts a low-frequency one.
-    mapfile -t job_types < <(printf '%s\n' "${all_remote_backups[@]}" | grep -oE 'job[0-9]+' | sort -u || true)
+    # Group by job type (job00, job01, ...) so each job type gets its own
+    # retention counter instead of pooling all types into one shared counter
+    # (which would let a frequent job, e.g. daily, evict a rarer job, e.g. weekly).
+    mapfile -t job_types < <(
+      printf '%s\n' "${all_remote_backups[@]}" | grep -oE 'job[0-9]+' | sort -u
+    )
 
     for job_type in "${job_types[@]}"; do
-      mapfile -t job_backups < <(printf '%s\n' "${all_remote_backups[@]}" | grep -- "-${job_type}-" || true)
+      mapfile -t job_backups < <(printf '%s\n' "${all_remote_backups[@]}" | grep -- "-${job_type}-")
 
+      # Sort by date extracted from filename (newest first)
+      # Note: sort -r on full name is wrong when job01 < job00 alphabetically but job00 is newer by date
       mapfile -t sorted_backups < <(
-        for backup in "${job_backups[@]}"; do
-          timestamp="$(echo "$backup" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}h[0-9]{2}' || true)"
-          printf '%s\t%s\n' "$timestamp" "$backup"
-        done | sort -r -t $'\t' -k1,1 | cut -f2-
+        printf '%s\n' "${job_backups[@]}" | \
+          sed 's/.*\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}h[0-9]\{2\}\).*/\1 &/' | \
+          sort -r | \
+          cut -d' ' -f2-
       )
-
       kept=0
       for backup in "${sorted_backups[@]}"; do
         kept=$((kept + 1))
         if [[ $kept -gt $RETENTION_DAYS_REMOTE ]]; then
           if [[ "${DRY_RUN:-0}" == "1" ]]; then
-            log "DRY-RUN: would remove remote backup ${backup}"
-          elif [[ "$backup" == */ ]]; then
-            rclone purge "${REMOTE_SITE_PATH}/${backup%/}" "${COMMON_OPTS[@]}" 2>/dev/null || true
+            log "DRY-RUN: would delete old remote backup (${job_type}): $backup"
           else
-            rclone delete "${REMOTE_SITE_PATH}/${backup}" "${COMMON_OPTS[@]}" 2>/dev/null || true
+            if [[ "$backup" == */ ]]; then
+              rclone purge "${REMOTE_SITE_PATH}/${backup%/}" "${COMMON_OPTS[@]}" 2>/dev/null || true
+            else
+              rclone delete "${REMOTE_SITE_PATH}/${backup}" "${COMMON_OPTS[@]}" 2>/dev/null || true
+            fi
           fi
         fi
       done
@@ -365,7 +367,8 @@ if [[ "$RETENTION_DAYS_REMOTE" -gt 0 ]]; then
   fi
 fi
 
-log "All operations completed."'''
+log "All operations completed."
+'''
     WRAPPER_PATH.parent.mkdir(parents=True, exist_ok=True)
     WRAPPER_PATH.write_text(wrapper, encoding="utf-8")
     WRAPPER_PATH.chmod(0o755)
@@ -415,7 +418,7 @@ WantedBy=multi-user.target"""
 Description=Timer for Checkmk Cloud Backup Push (rclone) for site %i
 
 [Timer]
-OnCalendar=*:0/1
+OnCalendar=*:0/15
 Persistent=true
 Unit=checkmk-cloud-backup-push@%i.service
 
