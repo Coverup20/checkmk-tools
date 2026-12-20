@@ -14,6 +14,11 @@ Features:
 Usage:
     upgrade_checkmk.py [site_name]
 
+    Without a site argument, ALL OMD sites on the host are upgraded.
+    The .deb package is installed once, then every site is updated with
+    'omd update'; old versions are removed only after all sites succeeded
+    and never while a site still references them.
+
 Version: 1.4.1"""
 
 import sys
@@ -27,7 +32,7 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 # --- Configuration ---
 DOWNLOAD_DIR = Path("/tmp/checkmk-upgrade")
@@ -70,6 +75,24 @@ def run_cmd(cmd, check=True):
     except subprocess.CalledProcessError as e:
         Console.warn(f"Command failed: {e}")
         return False
+
+def detect_sites():
+    """Return the sorted list of OMD site names on this host.
+
+    A site is a directory under /omd/sites (or /opt/omd/sites) containing an
+    'etc' directory. Works even when 'omd' itself is in a broken state.
+    """
+    for base in (Path("/omd/sites"), Path("/opt/omd/sites")):
+        if not base.is_dir():
+            continue
+        sites = []
+        for site_dir in sorted(base.iterdir()):
+            if site_dir.is_dir() and not site_dir.is_symlink() and (site_dir / "etc").exists():
+                sites.append(site_dir.name)
+        if sites:
+            return sites
+    return []
+
 
 def get_current_version(site):
     try:
@@ -202,63 +225,82 @@ def detect_deb_codename():
     Console.error("Unsupported OS/Version")
 
 class Upgrader:
-    def __init__(self, site):
-        self.site = site
+    def __init__(self, sites):
+        self.sites = list(sites)
         self.codename = detect_deb_codename()
-        
-    def run(self):
+
+    def _init_report(self):
         # Init Report
         with open(REPORT_FILE, "w") as f:
             f.write(f"CHECKMK UPGRADE REPORT - {datetime.now()}\n")
-            f.write(f"Site: {self.site}\n\n")
+            for site in self.sites:
+                f.write(f"Site: {site}\n")
+            f.write("\n")
 
-        current = get_current_version(self.site)
+    def run(self):
+        self._init_report()
+
+        current = {site: get_current_version(site) for site in self.sites}
         latest, pkg_prefix = get_latest_version()
 
-        Console.log(f"Current: {current}")
+        for site, ver in current.items():
+            Console.log(f"Site {site}: current {ver}")
         Console.log(f"Latest:  {latest} ({pkg_prefix})")
 
         # Safety guard: never auto-upgrade from a pre-release (beta/RC) version.
         # Installing a stable package over a beta is a downgrade and breaks the site.
-        if is_prerelease_version(current):
-            Console.warn(
-                f"Pre-release version detected ({current}) — skipping auto-upgrade. "
-                "Upgrade manually when ready to move to stable."
-            )
-            with open(REPORT_FILE, "a") as f:
-                f.write(
-                    f"SKIPPED_BETA: pre-release version {current} detected "
-                    "— auto-upgrade disabled to prevent incompatible version change\n"
+        upgrade_sites = []
+        skipped_beta = 0
+        for site, ver in current.items():
+            if is_prerelease_version(ver):
+                skipped_beta += 1
+                Console.warn(
+                    f"Pre-release version detected on site {site} ({ver}) — skipping auto-upgrade. "
+                    "Upgrade manually when ready to move to stable."
                 )
-            return
+                with open(REPORT_FILE, "a") as f:
+                    f.write(
+                        f"SKIPPED_BETA: pre-release version {ver} detected "
+                        "— auto-upgrade disabled to prevent incompatible version change\n"
+                    )
+                continue
+            if latest and _version_key(ver) < _version_key(latest):
+                upgrade_sites.append(site)
 
-        if not latest or current == latest:
+        if not latest or not upgrade_sites:
+            if skipped_beta == len(self.sites):
+                return
             Console.success("No upgrade needed")
             return
 
-        Console.log(f"Upgrading {current} -> {latest} (package: {pkg_prefix})")
+        Console.log(
+            f"Upgrading {len(upgrade_sites)} site(s) ({', '.join(upgrade_sites)}) -> {latest} "
+            f"(package: {pkg_prefix})"
+        )
 
         # Clean up stale .backup_ temp files left by previous failed omd backup runs
         # or by WATO config edits run as root. Pattern: *.backup_ and *.backup_TIMESTAMP.
         # These are owned by root and block the next omd backup (run as site user).
-        site_dir = Path(f"/omd/sites/{self.site}")
-        stale = list(site_dir.rglob("*.backup_*"))
-        if stale:
-            Console.log(f"Removing {len(stale)} stale .backup_* file(s) before backup...")
-            for f in stale:
-                try:
-                    f.unlink()
-                except Exception as e:
-                    Console.warn(f"Could not remove {f}: {e}")
+        for site in upgrade_sites:
+            site_dir = Path(f"/omd/sites/{site}")
+            stale = list(site_dir.rglob("*.backup_*"))
+            if stale:
+                Console.log(f"Removing {len(stale)} stale .backup_* file(s) in {site} before backup...")
+                for f in stale:
+                    try:
+                        f.unlink()
+                    except Exception as e:
+                        Console.warn(f"Could not remove {f}: {e}")
 
-        # Backups
+        # Backups — every site that will be touched is backed up first
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        backup_file = BACKUP_DIR / f"{self.site}_pre-upgrade_{datetime.now().strftime('%Y%m%d_%H%M%S')}.tar.gz"
-        Console.log(f"Backup site to {backup_file}...")
-        if not run_cmd(["omd", "backup", self.site, str(backup_file)]):
-            Console.error("Backup failed, aborting upgrade. Check for stale .backup_* files owned by root.")
+        for site in upgrade_sites:
+            backup_file = BACKUP_DIR / f"{site}_pre-upgrade_{datetime.now().strftime('%Y%m%d_%H%M%S')}.tar.gz"
+            Console.log(f"Backup site to {backup_file}...")
+            if not run_cmd(["omd", "backup", site, str(backup_file)]):
+                Console.error("Backup failed, aborting upgrade. Check for stale .backup_* files owned by root.")
 
-        # Download
+        # Download (once, shared by all sites)
         DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
         pkg_name = f"{pkg_prefix}-{latest}_0.{self.codename}_amd64.deb"
         url = f"https://download.checkmk.com/checkmk/{latest}/{pkg_name}"
@@ -277,7 +319,7 @@ class Upgrader:
         # Pre-install: clean any half-configured packages that would block dpkg
         cleanup_half_configured_packages()
 
-        # Install
+        # Install (once, shared by all sites; old version dirs are kept until cleanup)
         Console.log("Installing .deb...")
         if not run_cmd(["dpkg", "-i", str(local_pkg)]):
             Console.warn("dpkg failed — cleaning half-configured packages and retrying...")
@@ -285,24 +327,31 @@ class Upgrader:
             run_cmd(["apt-get", "install", "-f", "-y"])
             if not run_cmd(["dpkg", "-i", str(local_pkg)]):
                 Console.error("Install failed")
-                
-        # Upgrade Site
-        Console.log("Stopping site...")
-        run_cmd(["omd", "stop", self.site])
-        
-        Console.log("Updating site...")
-        run_cmd(["omd", "-f", "update", "--conflict=install", self.site])
-        
-        Console.log("Starting site...")
-        run_cmd(["omd", "start", self.site])
-        
-        new_ver = get_current_version(self.site)
-        Console.success(f"Upgrade completed. New version: {new_ver}")
-        
-        self.cleanup(current, new_ver)
+
+        # Upgrade every selected site BEFORE removing any old version
+        new_version = None
+        for site in upgrade_sites:
+            Console.log(f"Stopping site {site}...")
+            run_cmd(["omd", "stop", site], check=False)
+
+            Console.log(f"Updating site {site}...")
+            if not run_cmd(["omd", "-f", "update", "--conflict=install", site]):
+                Console.error(f"Site update failed for {site}; aborting before cleanup")
+
+            Console.log(f"Starting site {site}...")
+            run_cmd(["omd", "start", site], check=False)
+
+            new_ver = get_current_version(site)
+            Console.success(f"Upgrade completed for site {site}. New version: {new_ver}")
+            new_version = new_ver
+
+        self.cleanup(current[upgrade_sites[0]], new_version)
 
     def cleanup(self, old_ver, new_ver):
         Console.log("Cleanup...")
+        if not new_ver:
+            Console.warn("New version unknown, skipping version cleanup")
+            return
 
         # Detect actual OMD versions directory (varies by distro)
         for candidate in [Path("/omd/versions"), Path("/opt/omd/versions")]:
@@ -313,43 +362,52 @@ class Upgrader:
             Console.warn("OMD versions directory not found, skipping version cleanup")
             versions_dir = None
 
+        # Never delete a version still referenced by a site
+        referenced = set()
+        for site in detect_sites():
+            try:
+                target = os.readlink(f"/omd/sites/{site}/version")
+                referenced.add(Path(target).name)
+            except OSError:
+                pass
+
         if versions_dir:
             # new_ver from omd version output is e.g. '2.4.0p24', but dirs are '2.4.0p24.cre'
             # Keep any directory whose name starts with new_ver
             for v in versions_dir.iterdir():
                 if v.is_dir() and not v.is_symlink() and v.name != "default":
                     if not v.name.startswith(new_ver):
+                        if v.name in referenced:
+                            Console.warn(f"Keeping version in use by a site: {v.name}")
+                            continue
                         Console.log(f"Removing old version: {v.name}")
                         shutil.rmtree(v)
-                    
+
         # Fix any remaining broken dependencies before cleanup
         run_cmd(["apt-get", "install", "-f", "-y"])
 
         # Remove old debs
         run_cmd(["apt-get", "autoremove", "-y"])
-        
+
         # Clean downloads
-        shutil.rmtree(DOWNLOAD_DIR)
+        shutil.rmtree(DOWNLOAD_DIR, ignore_errors=True)
 
 def main():
     if os.geteuid() != 0:
         Console.error("Run as root")
-        
+
     parser = argparse.ArgumentParser()
-    parser.add_argument("site", nargs="?")
+    parser.add_argument("site", nargs="?", help="Site to upgrade (default: all sites)")
     args = parser.parse_args()
-    
-    site = args.site
-    if not site:
-        # Detect
-        try:
-            sites = subprocess.check_output(["omd", "sites", "--bare"], text=True).split()
-            if not sites: Console.error("No sites found")
-            site = sites[0] # Default to first
-        except:
-            Console.error("OMD not found")
-            
-    Upgrader(site).run()
+
+    if args.site:
+        sites = [args.site]
+    else:
+        sites = detect_sites()
+        if not sites:
+            Console.error("No sites found")
+
+    Upgrader(sites).run()
 
 if __name__ == "__main__":
     main()

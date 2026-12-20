@@ -5,11 +5,11 @@
 #
 # Usage:
 #   python3 agent_server_health.py [host_alias] [--save]
-#   python3 agent_server_health.py ubntmarzio-root
-#   python3 agent_server_health.py ubntmarzio-root --save
+#   python3 agent_server_health.py checkmk-nethesis
+#   python3 agent_server_health.py checkmk-nethesis --save
 #
 # WSL execution (from PowerShell):
-#   wsl -d kali-linux bash -c "python3 /opt/checkmk-tools/copilot/agent_server_health.py ubntmarzio-root"
+#   wsl -d kali-linux bash -c "python3 /opt/checkmk-tools/copilot/agent_server_health.py checkmk-nethesis"
 #
 # Requirements:
 #   - Copilot CLI installed: /home/marzio/.npm-global/bin/copilot
@@ -27,8 +27,8 @@ COPILOT_BIN = "/home/marzio/.npm-global/bin/copilot"
 
 # Host profiles: alias -> {description, ssh_user, collect_checkmk}
 HOST_PROFILES = {
-    "ubntmarzio-root": {
-        "description": "Ubuntu 22.04 test host (ubntmarzio)",
+    "checkmk-nethesis": {
+        "description": "Ubuntu 22.04 test host (checkmk-nethesis)",
         "collect_checkmk": False,
         "extra_checks": [
             "systemctl list-units --failed --no-legend 2>/dev/null | head -10",
@@ -178,7 +178,7 @@ def run_copilot_analysis(prompt, save_output=False, host_alias="host"):
 
 
 def main():
-    host_alias = "ubntmarzio-root"
+    host_alias = "checkmk-nethesis"
     save = False
 
     args = sys.argv[1:]

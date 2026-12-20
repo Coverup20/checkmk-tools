@@ -8,8 +8,9 @@ Python wrapper for upgrade-checkmk.sh with outcome management for automations/em
 - Skipped: pre-release (beta/RC) version detected
 - Post-upgrade self-agent update from the upgraded Checkmk site
 - Self-agent update version verification and test mode
+- Multi-site: upgrades every OMD site on the host, not only the first one
 
-Version: 1.6.1"""
+Version: 1.7.0"""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 REPORT_FILE = Path("/tmp/checkmk-upgrade-report.txt")
 BACKUP_DIR = Path("/opt/omd/backups")
 EMAIL_FROM = "no-reply@nethesis.it"
@@ -59,11 +60,15 @@ def read_report() -> str:
     return REPORT_FILE.read_text(encoding="utf-8", errors="ignore")
 
 
-def detect_site_from_report(report: str) -> str:
-    # Match both English (Site:) and Italian (Sito:) variants
-    match = re.search(r"^(?:Site|Sito):\s*(\S+)", report, re.MULTILINE)
-    if match:
-        return match.group(1)
+def detect_sites_from_report(report: str) -> list[str]:
+    # Match both English (Site:) and Italian (Sito:) variants; the backend
+    # writes one 'Site: <name>' line per site in the report header.
+    found: list[str] = []
+    for name in re.findall(r"^(?:Site|Sito):\s*(\S+)", report, re.MULTILINE):
+        if name not in found:
+            found.append(name)
+    if found:
+        return found
 
     try:
         sites = run_cmd(["omd", "sites"])
@@ -71,15 +76,20 @@ def detect_site_from_report(report: str) -> str:
             line = line.strip()
             if not line or line.startswith("SITE"):
                 continue
-            return line.split()[0]
+            name = line.split()[0]
+            if name not in found:
+                found.append(name)
+        if found:
+            return found
     except FileNotFoundError:
-        # omd binary missing (e.g. removed by buggy cleanup) — try OMD sites dir
-        for candidate in [Path("/omd/sites"), Path("/opt/omd/sites")]:
-            if candidate.exists():
-                dirs = [d.name for d in candidate.iterdir() if d.is_dir()]
-                if dirs:
-                    return dirs[0]
-    return ""
+        pass
+    # omd binary missing (e.g. removed by buggy cleanup) — try OMD sites dir
+    return detect_sites()
+
+
+def detect_site_from_report(report: str) -> str:
+    sites = detect_sites_from_report(report)
+    return sites[0] if sites else ""
 
 
 def get_current_version(site_name: str) -> str:
@@ -423,15 +433,24 @@ def build_message(status: str, site_name: str, version: str, details: str = "") 
     return subject, body
 
 
+def detect_sites() -> list[str]:
+    """Return the sorted names of all OMD sites found on the host."""
+    for base in (Path("/omd/sites"), Path("/opt/omd/sites")):
+        if not base.is_dir():
+            continue
+        sites = []
+        for site_dir in sorted(base.iterdir()):
+            if site_dir.is_dir() and not site_dir.is_symlink() and (site_dir / "etc").exists():
+                sites.append(site_dir.name)
+        if sites:
+            return sites
+    return []
+
+
 def detect_site() -> str:
     """Return the name of the first OMD site found, or an empty string."""
-    sites = Path("/omd/sites")
-    if not sites.is_dir():
-        return ""
-    for site_dir in sites.iterdir():
-        if site_dir.is_dir() and (site_dir / "etc").exists():
-            return site_dir.name
-    return ""
+    sites = detect_sites()
+    return sites[0] if sites else ""
 
 
 def site_is_running(site_name: str) -> bool:
@@ -502,20 +521,25 @@ def main() -> int:
     if forward and forward[0] == "--":
         forward = forward[1:]
 
-    # Snapshot the site before doing anything: a failure that happens before the
+    # Snapshot every site before doing anything: a failure that happens before the
     # upgrade starts must be told apart from a real failed upgrade.
-    pre_site = detect_site()
-    pre_version = get_current_version(pre_site) if pre_site else "unknown"
-    pre_running = site_is_running(pre_site) if pre_site else False
-    pre_backup = get_latest_backup(pre_site) if pre_site else None
+    pre_sites = detect_sites()
+    pre_state: dict[str, dict] = {}
+    for s in pre_sites:
+        pre_state[s] = {
+            "version": get_current_version(s),
+            "running": site_is_running(s),
+            "backup": get_latest_backup(s),
+        }
 
-    # A dry run must never touch the site. The backend (upgrade-checkmk.sh /
+    # A dry run must never touch any site. The backend (upgrade-checkmk.sh /
     # upgrade_checkmk.py) has no simulation mode, so forwarding --dry-run made
     # it exit with an argparse usage error; the wrapper then treated that as a
     # failed upgrade and rolled back to an older backup, stopping the site.
     if args.dry_run:
-        print(f"[DRY_RUN] site={pre_site or '?'} version={pre_version} backend={script}")
-        print("[DRY_RUN] nessuna operazione eseguita sul sito")
+        details = ", ".join(f"{s}={pre_state[s]['version']}" for s in pre_sites) or "?"
+        print(f"[DRY_RUN] sites={details} backend={script}")
+        print("[DRY_RUN] nessuna operazione eseguita sui siti")
         return 0
 
     # Fix ownership before upgrade to prevent backup failures caused by
@@ -531,7 +555,9 @@ def main() -> int:
 
     run = subprocess.run([runner, str(script), *forward], text=True)
     report = read_report()
-    site_name = detect_site_from_report(report)
+    report_sites = detect_sites_from_report(report)
+    site_name = report_sites[0] if report_sites else ""
+    sites_label = ", ".join(report_sites) if report_sites else "unknown"
 
     no_update = "Nessun aggiornamento necessario" in report or "No upgrade needed" in report
     if run.returncode == 0 and no_update:
@@ -552,12 +578,19 @@ def main() -> int:
         return 0
 
     if run.returncode == 0:
+        # Pick a site that actually changed version (fallback: first reported)
+        upgraded_site = ""
+        for s in report_sites:
+            if get_current_version(s) != pre_state.get(s, {}).get("version"):
+                upgraded_site = s
+                break
+        site_name = upgraded_site or site_name
         version = get_current_version(site_name)
         # Fix ownership after upgrade (upgrade may create root-owned artifacts)
-        if site_name:
-            fixed = fix_site_ownership(site_name)
+        for s in detect_sites():
+            fixed = fix_site_ownership(s)
             if fixed > 0:
-                print(f"[INFO] Fixed {fixed} file(s) owned by wrong user in site {site_name}")
+                print(f"[INFO] Fixed {fixed} file(s) owned by wrong user in site {s}")
 
         # POST_UPGRADE_SITE_VERIFY and SELF_AGENT_UPDATE phase
         if not args.dry_run:
@@ -577,7 +610,7 @@ def main() -> int:
         print(f"UPDATE_STATUS: {agent_result['update_status']}")
 
         if agent_result["success"]:
-            subject, body = build_message("SUCCESS", site_name, version)
+            subject, body = build_message("SUCCESS", sites_label, version)
             body += f"\n=== Agent Update Details ===\n"
             body += f"OMD Version: {agent_result['omd_version']}\n"
             body += f"Agent Version Before: {agent_result['agent_version_before']}\n"
@@ -587,12 +620,12 @@ def main() -> int:
             body += f"Status: {agent_result['update_status']}\n"
             body += f"Detail: {agent_result['detail']}\n"
             send_mail(args.email, subject, body)
-            print(f"SUCCESS: aggiornamento completato alla versione {version}")
+            print(f"SUCCESS: aggiornamento completato alla versione {version} (siti: {sites_label})")
             print(f"SELF_AGENT_UPDATE: {agent_result['detail']}")
             return 0
         else:
             # Server upgrade succeeded but agent update failed
-            subject, body = build_message("SUCCESS_WITH_AGENT_UPDATE_FAILED", site_name, version, agent_result["detail"])
+            subject, body = build_message("SUCCESS_WITH_AGENT_UPDATE_FAILED", sites_label, version, agent_result["detail"])
             body += f"\n=== Agent Update Details ===\n"
             body += f"OMD Version: {agent_result['omd_version']}\n"
             body += f"Agent Version Before: {agent_result['agent_version_before']}\n"
@@ -605,45 +638,72 @@ def main() -> int:
             print(f"[WARN] Agent update detail: {agent_result['detail']}")
             return 0
 
-    rollback_site = site_name or pre_site
-    post_version = get_current_version(rollback_site) if rollback_site else "unknown"
-    post_backup = get_latest_backup(rollback_site) if rollback_site else None
-    upgrade_started = (post_version != pre_version) or (post_backup != pre_backup)
+    # Rollback is per-site: only sites whose version or latest backup changed
+    # are restored; sites that were running and got stopped are restarted.
+    rollback_sites = report_sites or pre_sites
+    started: list[tuple[str, Path | None]] = []
+    post_versions: dict[str, str] = {}
+    for s in rollback_sites:
+        pre = pre_state.get(s, {"version": "unknown", "backup": None})
+        post_version = get_current_version(s) if s else "unknown"
+        post_backup = get_latest_backup(s)
+        post_versions[s] = post_version
+        if post_version != pre["version"] or post_backup != pre["backup"]:
+            started.append((s, post_backup))
 
-    if not upgrade_started:
+    if not started:
         # The backend failed before changing anything. Restoring the newest
         # backup in this situation can lose data (the backup may be days old)
         # and, when that backup's OMD version has since been removed, leaves the
-        # site stopped. Leave the site exactly as it was.
-        if pre_running and rollback_site and not site_is_running(rollback_site):
-            run_cmd(["omd", "start", rollback_site])
-            print(f"[INFO] sito {rollback_site} riavviato dopo il fallimento")
+        # site stopped. Leave the sites exactly as they were.
+        for s in pre_sites:
+            if pre_state[s]["running"] and not site_is_running(s):
+                run_cmd(["omd", "start", s])
+                print(f"[INFO] sito {s} riavviato dopo il fallimento")
         subject, body = build_message(
             "FAILED",
-            rollback_site or "unknown",
-            post_version,
+            sites_label,
+            ", ".join(f"{s}={v}" for s, v in post_versions.items()) or "unknown",
             "upgrade non avviato: nessun cambiamento rilevato, nessun rollback eseguito",
         )
         send_mail(args.email, subject, body)
         print("FAILED: upgrade non avviato, rollback non eseguito (nessun cambiamento rilevato)")
         return 1
 
-    backup = post_backup
-    if backup is not None:
-        rollback_ok, detail = execute_rollback(site_name, backup)
+    rolled_back = []
+    rollback_failed: list[tuple[str, str]] = []
+    for s, backup in started:
+        if backup is None:
+            rollback_failed.append((s, "backup non disponibile"))
+            continue
+        rollback_ok, detail = execute_rollback(s, backup)
         if rollback_ok:
-            subject, body = build_message("FAILED_ROLLBACK", site_name, get_current_version(site_name), detail)
-            send_mail(args.email, subject, body)
-            print("FAILED_ROLLBACK: aggiornamento fallito, eseguito rollback")
-            return 2
-        subject, body = build_message("FAILED", site_name, get_current_version(site_name), detail)
-        send_mail(args.email, subject, body)
-        print(f"FAILED: aggiornamento fallito, rollback non riuscito ({detail})")
-        return 1
+            rolled_back.append(s)
+        else:
+            rollback_failed.append((s, detail))
 
-    subject, body = build_message("FAILED", site_name, "unknown", "backup non disponibile")
+    if rolled_back and not rollback_failed:
+        subject, body = build_message(
+            "FAILED_ROLLBACK",
+            ", ".join(rolled_back),
+            ", ".join(f"{s}={get_current_version(s)}" for s in rolled_back),
+            "rollback eseguito",
+        )
+        send_mail(args.email, subject, body)
+        print(f"FAILED_ROLLBACK: aggiornamento fallito, eseguito rollback ({', '.join(rolled_back)})")
+        return 2
+
+    detail = "; ".join(f"{s}: {d}" for s, d in rollback_failed) or "rollback non eseguito"
+    if rolled_back:
+        detail = f"rollback parziale ({', '.join(rolled_back)} ok); {detail}"
+    subject, body = build_message(
+        "FAILED",
+        sites_label,
+        ", ".join(f"{s}={v}" for s, v in post_versions.items()) or "unknown",
+        detail,
+    )
     send_mail(args.email, subject, body)
-    print("FAILED: aggiornamento fallito, rollback non eseguito (backup non disponibile)")
+    print(f"FAILED: aggiornamento fallito, rollback non riuscito ({detail})")
     return 1
 
 

@@ -64,7 +64,7 @@ def _filter_removal_packages(installed: set[str]) -> list[str]:
         # NOT "git": remove-all deliberately keeps auto-git-sync.service and
         # the /opt/checkmk-tools repo clone running (see run() below) - both
         # need git to function. Purging it left auto-git-sync silently
-        # failing every cycle forever, confirmed live on ubntmarzio 2026-08-03.
+        # failing every cycle forever, confirmed live on checkmk-nethesis 2026-08-03.
     }
 
     to_remove: set[str] = set()
@@ -85,7 +85,7 @@ def _filter_removal_packages(installed: set[str]) -> list[str]:
 # still installed while this step deleted its config dir anyway - dpkg then
 # considers the package "ii" (fully installed) with no config on disk, which
 # breaks any future reinstall/reconfigure of that exact package. Confirmed
-# live on ubntmarzio: postfix, ufw, fail2ban, apache2 and chrony were all
+# live on checkmk-nethesis: postfix, ufw, fail2ban, apache2 and chrony were all
 # found in this broken state from an earlier remove-all run.
 _LEFTOVER_DIR_OWNERS: dict[Path, list[str]] = {
     Path("/etc/fail2ban"): ["fail2ban"],
@@ -103,7 +103,7 @@ def _any_checkmk_package_installed(installed: set[str]) -> bool:
     postrm script does a plain rmdir on its version directory, which fails
     (and can abort the whole apt transaction, see check-mk-community's
     pre-removal check earlier in this file) if anything unrelated was left
-    inside - confirmed live on ubntmarzio 2026-08-03: a stray python_dotenv
+    inside - confirmed live on checkmk-nethesis 2026-08-03: a stray python_dotenv
     install under lib/python3.13/site-packages blocked the rmdir, leaving
     the whole version directory orphaned on disk even though dpkg considers
     the package (eventually) purged.

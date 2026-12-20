@@ -55,7 +55,7 @@ def test_interactive_flag_does_not_leak_across_unrelated_commands(installer_modu
 # live next to installer.py inside /opt/checkmk-tools, the auto-git-sync
 # target. A stray sync mechanism (installed by install-checkmk-agent-linux.py
 # before it gets reconciled away) runs "git clean -fd" on that directory,
-# which wiped it twice live on ubntmarzio. The default now points outside the
+# which wiped it twice live on checkmk-nethesis. The default now points outside the
 # repo entirely so no git operation on it can ever touch the env file.
 
 def test_env_file_default_is_outside_the_repo(installer_module):

@@ -27,7 +27,7 @@ $SSH_HOSTS = @{
     us    = "srv-monitoring-us"
     vps01 = "checkmk-vps-01-c"
     vps02 = "checkmk-vps-02-c"
-    ubnt  = "ubntmarzio-root"
+    ubnt  = "checkmk-nethesis"
 }
 
 # --- Remote Python script for daily checks ---

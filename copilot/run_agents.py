@@ -11,7 +11,7 @@
 #
 # Usage:
 #   python3 copilot/run_agents.py [host_alias] [options]
-#   python3 copilot/run_agents.py ubntmarzio-root
+#   python3 copilot/run_agents.py checkmk-nethesis
 #   python3 copilot/run_agents.py checkmk-vps-02-c --loop 5 --interval 300
 #   python3 copilot/run_agents.py srv-monitoring-sp --save
 #   python3 copilot/run_agents.py --hosts checkmk-vps-01,checkmk-vps-02-c,srv-monitoring-sp
@@ -47,7 +47,7 @@ ALL_HOSTS = [
     # VPS / public servers — autonomous SSH key (no passphrase)
     ("checkmk-vps-02-c",    "CheckMK Staging VPS (monitor01.nethlab.it) — no passphrase"),
     ("srv-monitoring-sp",   "CheckMK SP production (45.33.235.86 via sos ProxyJump)"),
-    ("ubntmarzio-root",     "Ubuntu 22.04 lab host (10.155.100.108)"),
+    ("checkmk-nethesis",     "Ubuntu 22.04 lab host (10.155.100.108)"),
     # VPS with passphrase — require ControlMaster active
     ("checkmk-vps-01",      "CheckMK Production VPS (monitor.nethlab.it) — needs ControlMaster"),
     # LAN hosts
@@ -65,7 +65,7 @@ SONNET_FULL_CONTEXT = """
 === INFRASTRUCTURE CONTEXT ===
 
 HOSTS — SSH ACCESS:
-  ubntmarzio-root:
+  checkmk-nethesis:
     - Role: Ubuntu 22.04 test/lab host
     - SSH: alias configured in ~/.ssh/config, key ~/.ssh/copilot_ubnt (ed25519, no passphrase)
     - IP: 10.155.100.108:22, user root
@@ -483,7 +483,7 @@ def main():
     elif host_alias:
         targets = [host_alias]
     else:
-        targets = ["ubntmarzio-root"]
+        targets = ["checkmk-nethesis"]
 
     # Resolve loop count: 0 = infinite
     max_iterations = loop_count if loop_count > 0 else None

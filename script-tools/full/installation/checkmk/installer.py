@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     # /opt/checkmk-tools is kept in sync by auto-git-sync, and a stray sync
     # mechanism installed by install-checkmk-agent-linux.py runs git clean -fd
     # before it gets reconciled away, which wiped an in-repo .env twice during
-    # a single bootstrap run (confirmed live on ubntmarzio 2026-08-03). A path
+    # a single bootstrap run (confirmed live on checkmk-nethesis 2026-08-03). A path
     # under /etc is immune to any git operation on the repo, by construction.
     p.add_argument("--env-file", default="/etc/checkmk-installer.env", help="Path to .env file")
     p.add_argument("--interactive", action="store_true", help="Prompt for key settings")
