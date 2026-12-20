@@ -41,7 +41,7 @@ def test_git_is_never_purged(remove_all_module):
     # Regression test 2026-08-03: remove-all deliberately keeps
     # auto-git-sync.service and the /opt/checkmk-tools repo clone running,
     # both of which need git - purging it left auto-git-sync silently
-    # failing forever, confirmed live on ubntmarzio.
+    # failing forever, confirmed live on checkmk-nethesis.
     result = remove_all_module._filter_removal_packages({"git"})
     assert "git" not in result
 
@@ -108,7 +108,7 @@ def test_backup_cloud_push_files_site_name_is_not_hardcoded(remove_all_module):
 # check=False, so a failed purge (dependency problems, a broken maintainer
 # script) used to leave a package still installed while the leftover-dir
 # cleanup deleted its config directory unconditionally anyway - confirmed live
-# on ubntmarzio for postfix, ufw, fail2ban, apache2 and chrony all at once.
+# on checkmk-nethesis for postfix, ufw, fail2ban, apache2 and chrony all at once.
 
 def test_all_dirs_safe_when_nothing_installed(remove_all_module):
     from pathlib import Path

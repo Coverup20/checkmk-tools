@@ -5,7 +5,7 @@
 # Output: JSON block (delimited) + human summary for the orchestrator (run_agents.py).
 #
 # Usage (standalone):
-#   python3 agent_haiku_netcheck.py ubntmarzio-root [--raw]
+#   python3 agent_haiku_netcheck.py checkmk-nethesis [--raw]
 #   python3 agent_haiku_netcheck.py srv-monitoring-sp --raw
 #
 # Called by run_agents.py — do not run in production without the orchestrator.
@@ -24,7 +24,7 @@ AGENT_NAME = "haiku_netcheck"
 # Infrastructure context — keep in sync with run_agents.py and agent_haiku_sysmon.py
 INFRA_CONTEXT = """
 INFRASTRUCTURE CONTEXT (READ-ONLY REFERENCE):
-- ubntmarzio-root: Ubuntu 22.04 test host, SSH alias, user root, key ~/.ssh/copilot_ubnt
+- checkmk-nethesis: Ubuntu 22.04 test host, SSH alias, user root, key ~/.ssh/copilot_ubnt
 - checkmk-vps-01: CheckMK Production (monitor.nethlab.it), SSH alias, key ~/.ssh/checkmk (passphrase)
 - checkmk-vps-02: CheckMK Staging (monitor01.nethlab.it), SSH alias copilot-key (no passphrase)
 - srv-monitoring-sp: Monitoring SP (45.33.235.86:2333), ProxyJump via sos, key ~/.ssh/copilot_srv_monitoring
@@ -223,7 +223,7 @@ def extract_summary(output):
 
 
 def main():
-    host_alias = "ubntmarzio-root"
+    host_alias = "checkmk-nethesis"
     raw_mode = False
 
     args = sys.argv[1:]
