@@ -20,7 +20,7 @@
 #       --output-dir $OMD_ROOT/var/documentary_inventory \
 #       --livestatus'
 #
-# Version: 0.2.0
+# Version: 0.3.1
 
 import argparse
 import contextlib
@@ -29,6 +29,7 @@ import datetime
 import gzip
 import html
 import io
+import ipaddress
 import json
 import os
 import re
@@ -39,11 +40,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.1"
 EXPORTER = "check_documentary_inventory"
 SCHEMA_VERSION = "1.0"
 SOURCE_TREE_FORMAT = "checkmk-inventory-tree-json"
 INVENTORY_ADAPTER = "checkmk_inventory_json_local"
+DIRECT_COLLECTION_SCHEMA = "documentary-direct-collection-1"
+DIRECT_COLLECTION_SOURCE = "direct_collection"
 INVENTORY_SERVICE_DESCRIPTION = "Check_MK HW/SW Inventory"
 HOST_STATE_LABELS = {0: "UP", 1: "DOWN", 2: "UNREACHABLE"}
 SERVICE_STATE_LABELS = {0: "OK", 1: "WARNING", 2: "CRITICAL", 3: "UNKNOWN"}
@@ -644,7 +647,362 @@ def read_source_file(path, max_bytes):
         return None, ("unreadable", str(exc))
 
 
-def load_host_record(host_entry, inventory_dir, site, max_bytes, now, max_age_hours, generated_at):
+## Direct collection fallback
+
+def _merge_dict_override(base, incoming):
+    out = dict(base or {})
+    for key, value in (incoming or {}).items():
+        if value not in (None, ""):
+            out[key] = value
+    return out
+
+
+def _direct_collected_at(obj):
+    raw = obj.get("collected_at")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return epoch_to_iso(raw)
+    return _ts_iso(raw)
+
+
+def _direct_os(obj):
+    os_obj = obj.get("os")
+    if not isinstance(os_obj, dict):
+        return None
+    out = {
+        "name": _str(os_obj.get("name")),
+        "version": _str(os_obj.get("version")),
+        "vendor": _str(os_obj.get("vendor")),
+        "type": _str(os_obj.get("family")),
+        "arch": _str(os_obj.get("arch")),
+        "kernel_version": _str(os_obj.get("kernel_version")),
+        "service_pack": None,
+        "install_date": None,
+    }
+    if any(out.get(k) for k in ("name", "version", "vendor", "type", "arch", "kernel_version")):
+        return out
+    return None
+
+
+def _direct_system(obj):
+    sys_obj = obj.get("system")
+    out = {}
+    if isinstance(sys_obj, dict):
+        for key in ("manufacturer", "model", "product", "serial", "uuid"):
+            value = _str(sys_obj.get(key))
+            if value:
+                out[key] = value
+    host = _str(obj.get("hostname"))
+    if host:
+        out["hostname"] = host
+    return out or None
+
+
+def _direct_cpu(obj):
+    cpu_obj = obj.get("cpu")
+    if not isinstance(cpu_obj, dict):
+        return None
+    out = {
+        "model": _str(cpu_obj.get("model")),
+        "vendor": _str(cpu_obj.get("vendor")),
+        "arch": _str(cpu_obj.get("arch")),
+        "cpus": _num(cpu_obj.get("cpus")),
+        "cores": _num(cpu_obj.get("cores")),
+        "threads": _num(cpu_obj.get("threads")),
+        "cores_per_cpu": None,
+        "threads_per_cpu": None,
+        "max_speed": None,
+        "cache_size": None,
+    }
+    if any(out.get(k) not in (None, "", 0) for k in ("model", "vendor", "arch", "cpus", "cores", "threads")):
+        return out
+    return None
+
+
+def _direct_memory(obj):
+    mem_obj = obj.get("memory")
+    if not isinstance(mem_obj, dict):
+        return None
+    out = {
+        "total_ram_usable_bytes": _num(mem_obj.get("total_ram_usable_bytes")),
+        "total_swap_bytes": _num(mem_obj.get("total_swap_bytes")),
+    }
+    if any((out.get(k) or 0) > 0 for k in out):
+        return out
+    return None
+
+
+def _direct_storage(obj):
+    disks = []
+    raw_disks = obj.get("disks")
+    if isinstance(raw_disks, list):
+        for row in raw_disks:
+            if not isinstance(row, dict):
+                continue
+            device = _str(row.get("device"))
+            size = _num(row.get("size_bytes"))
+            if not device and size is None:
+                continue
+            disks.append({
+                "fsnode": device,
+                "bus": None,
+                "product": _str(row.get("model")),
+                "vendor": None,
+                "serial": None,
+                "size_bytes": size,
+                "type": _str(row.get("type")),
+                "local": None,
+            })
+    disks.sort(key=lambda d: (d.get("fsnode") or "", d.get("product") or ""))
+    filesystems = []
+    raw_fs = obj.get("filesystems")
+    if isinstance(raw_fs, list):
+        for row in raw_fs:
+            if not isinstance(row, dict):
+                continue
+            mountpoint = _str(row.get("mountpoint"))
+            if not mountpoint:
+                continue
+            pct = row.get("use_percent")
+            if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                pct_text = str(int(pct)) if float(pct).is_integer() else str(pct)
+            else:
+                pct_text = _str(pct)
+            filesystems.append({
+                "device": _str(row.get("device")),
+                "fstype": _str(row.get("fstype")),
+                "mountpoint": mountpoint,
+                "size_bytes": _num(row.get("total_bytes")),
+                "used_bytes": _num(row.get("used_bytes")),
+                "available_bytes": _num(row.get("available_bytes")),
+                "used_percent": pct_text,
+            })
+    filesystems.sort(key=lambda f: (f.get("mountpoint") or "", f.get("device") or ""))
+    if not disks and not filesystems:
+        return None
+    return {"disks": disks, "filesystems": filesystems}
+
+
+def _direct_interfaces(obj):
+    out = []
+    raw = obj.get("interfaces")
+    if isinstance(raw, list):
+        index = 0
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            name = _str(row.get("name"))
+            if not name:
+                continue
+            index += 1
+            state = (_str(row.get("state")) or "").lower()
+            if state == "up":
+                oper_status = 1
+            elif state in ("down", "dormant", "lowerlayerdown", "notpresent"):
+                oper_status = 0
+            else:
+                oper_status = None
+            out.append({
+                "index": index,
+                "name": name,
+                "alias": None,
+                "mac_address": _str(row.get("mac")),
+                "speed": None,
+                "oper_status": oper_status,
+                "port_type": None,
+                "available": None,
+            })
+    return out or None
+
+
+def _direct_addresses(obj):
+    out = []
+    raw = obj.get("addresses")
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            address = _str(row.get("address"))
+            if not address:
+                continue
+            family = _str(row.get("family"))
+            prefix = _num(row.get("prefix_length"))
+            network = None
+            broadcast = None
+            if prefix is not None and family in ("ipv4", "ipv6"):
+                try:
+                    iface = ipaddress.ip_interface(f"{address}/{int(prefix)}")
+                    network = str(iface.network.network_address)
+                    broadcast = str(iface.network.broadcast_address)
+                except ValueError:
+                    network = None
+                    broadcast = None
+            out.append({
+                "address": address,
+                "device": _str(row.get("device")),
+                "type": family,
+                "network": network,
+                "netmask": _str(row.get("netmask")),
+                "prefix_length": prefix,
+                "broadcast": broadcast,
+            })
+    out.sort(key=_addr_sort_key)
+    return out or None
+
+
+def _direct_packages(obj):
+    out = []
+    raw = obj.get("packages")
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            name = _str(row.get("name"))
+            if not name:
+                continue
+            out.append({
+                "name": name,
+                "display_name": _str(row.get("display_name")) or name,
+                "version": _str(row.get("version")),
+                "vendor": _str(row.get("vendor")),
+                "package_type": _str(row.get("package_type")),
+                "install_date": _num(row.get("install_date")),
+                "size": _num(row.get("size")),
+                "language": _str(row.get("language")),
+                "path": _str(row.get("path")),
+            })
+    out.sort(key=lambda p: ((p.get("display_name") or "").lower(), (p.get("version") or ""), (p.get("name") or "")))
+    return out or None
+
+
+def _direct_services(obj):
+    out = []
+    raw = obj.get("services")
+    if isinstance(raw, list):
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            name = _str(row.get("name"))
+            if not name:
+                continue
+            out.append({
+                "manager": _str(row.get("manager")),
+                "name": name,
+                "display_name": _str(row.get("display_name")),
+                "state": _str(row.get("state")),
+                "sub_state": _str(row.get("sub_state")),
+                "start_mode": _str(row.get("start_mode")),
+                "enabled_state": _str(row.get("enabled_state")),
+            })
+    out.sort(key=lambda s: ((s.get("manager") or ""), (s.get("name") or "")))
+    return out or None
+
+
+def read_direct_collection(direct_dir, hostname, max_bytes):
+    if not direct_dir or not hostname_is_safe(hostname):
+        return None
+    base = Path(direct_dir)
+    path = base / (hostname + ".json")
+    try:
+        if not path.is_file():
+            return None
+        if path.resolve().parent != base.resolve():
+            return None
+    except OSError:
+        return None
+    raw, err = read_source_file(path, max_bytes)
+    if err is not None:
+        return None
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(obj, dict) or obj.get("schema") != DIRECT_COLLECTION_SCHEMA:
+        return None
+    return {"path": path, "data": obj}
+
+
+def enrich_from_direct_collection(rec, direct_dir, max_bytes):
+    loaded = read_direct_collection(direct_dir, rec.get("hostname"), max_bytes)
+    if loaded is None:
+        return
+    obj = loaded["data"]
+    inv = rec["inventory"]
+    domains = rec["domains"]
+    sources = inv.setdefault("sources", {})
+    collected_iso = _direct_collected_at(obj)
+    used = []
+
+    def merge_dict_domain(domain, incoming):
+        if not incoming:
+            return
+        existing = inv.get(domain) if isinstance(inv.get(domain), dict) else {}
+        inv[domain] = _merge_dict_override(existing, incoming)
+        domains[domain] = "ok"
+        sources[domain] = DIRECT_COLLECTION_SOURCE
+        used.append(domain)
+
+    merge_dict_domain("os", _direct_os(obj))
+    merge_dict_domain("system", _direct_system(obj))
+    merge_dict_domain("cpu", _direct_cpu(obj))
+    merge_dict_domain("memory", _direct_memory(obj))
+
+    storage = _direct_storage(obj)
+    if storage:
+        existing = inv.get("storage") if isinstance(inv.get("storage"), dict) else {}
+        merged = dict(existing)
+        if storage.get("disks"):
+            merged["disks"] = storage["disks"]
+        if storage.get("filesystems"):
+            merged["filesystems"] = storage["filesystems"]
+        if merged.get("disks") or merged.get("filesystems"):
+            inv["storage"] = merged
+            domains["storage"] = "ok"
+            sources["storage"] = DIRECT_COLLECTION_SOURCE
+            used.append("storage")
+
+    incoming = _direct_interfaces(obj)
+    if incoming:
+        inv["interfaces"] = incoming
+        domains["interfaces"] = "ok"
+        sources["interfaces"] = DIRECT_COLLECTION_SOURCE
+        used.append("interfaces")
+
+    incoming = _direct_addresses(obj)
+    if incoming:
+        inv["addresses"] = incoming
+        domains["addresses"] = "ok"
+        sources["addresses"] = DIRECT_COLLECTION_SOURCE
+        used.append("addresses")
+
+    incoming = _direct_packages(obj)
+    if incoming:
+        inv["packages"] = incoming
+        domains["packages"] = "ok"
+        sources["packages"] = DIRECT_COLLECTION_SOURCE
+        used.append("packages")
+
+    incoming = _direct_services(obj)
+    if incoming:
+        inv["services"] = incoming
+        inv["services_collected_at"] = collected_iso
+        inv["services_collection_status"] = "ok"
+        domains["services"] = "ok"
+        sources["services"] = DIRECT_COLLECTION_SOURCE
+        used.append("services")
+
+    rec["direct_collection"] = {
+        "file": loaded["path"].name,
+        "path": str(loaded["path"]),
+        "mtime": mtime_iso(loaded["path"]),
+        "collected_at": collected_iso,
+        "domains_used": sorted(used),
+    }
+    if isinstance(rec.get("quality"), dict):
+        rec["quality"]["missing_fields"] = build_missing_fields(domains, inv.get("status"))
+
+
+def load_host_record(host_entry, inventory_dir, site, max_bytes, now, max_age_hours, generated_at,
+                     direct_collection_dir=None):
     hostname = host_entry.get("name")
     record = {
         "asset_id": f"{site}:{hostname}",
@@ -696,6 +1054,7 @@ def load_host_record(host_entry, inventory_dir, site, max_bytes, now, max_age_ho
         record["quality"]["inventory"] = status
         if message:
             record["quality"]["errors"].append(message)
+        enrich_from_direct_collection(record, direct_collection_dir, max_bytes)
         record["quality"]["missing_fields"] = build_missing_fields(record["domains"], status)
         return record
 
@@ -772,7 +1131,8 @@ def load_host_record(host_entry, inventory_dir, site, max_bytes, now, max_age_ho
     record["quality"]["inventory"] = "ok"
     record["quality"]["unmapped_paths"] = unmapped
     record["quality"]["errors"] = errors
-    record["quality"]["missing_fields"] = build_missing_fields(domains, "ok")
+    enrich_from_direct_collection(record, direct_collection_dir, max_bytes)
+    record["quality"]["missing_fields"] = build_missing_fields(record["domains"], "ok")
     return record
 
 
@@ -1111,6 +1471,7 @@ def compute_counts(records):
         "freshness_unknown": 0,
         "hosts_with_unmapped_paths": 0,
         "hosts_with_agent_cache": 0,
+        "hosts_with_direct_collection": 0,
     }
     for rec in records:
         status = (rec.get("inventory") or {}).get("status")
@@ -1136,6 +1497,8 @@ def compute_counts(records):
             counts["hosts_with_unmapped_paths"] += 1
         if (rec.get("inventory") or {}).get("agent_cache"):
             counts["hosts_with_agent_cache"] += 1
+        if rec.get("direct_collection"):
+            counts["hosts_with_direct_collection"] += 1
     return counts
 
 
@@ -1686,6 +2049,10 @@ def parse_args(argv):
                         help="directory with TTF fonts (LiberationSans or DejaVuSans) for the PDF")
     parser.add_argument("--agent-cache-dir", default=None,
                         help="Checkmk agent cache directory used as fallback data source (default: $OMD_ROOT/tmp/check_mk/cache)")
+    parser.add_argument("--direct-collection-dir", default=None,
+                        help="directory with direct collector JSON files (<hostname>.json, schema documentary-direct-collection-1)")
+    parser.add_argument("--ignore-hosts", default="",
+                        help="comma-separated hostnames excluded from scope, coverage and counts")
     parser.add_argument("--required-domains", default="os,cpu,memory,storage,packages",
                         help="comma-separated domains required for coverage complete (default: os,cpu,memory,storage,packages)")
     parser.add_argument("--pdf-invariant", action="store_true", help=argparse.SUPPRESS)
@@ -1793,18 +2160,28 @@ def export_locked(opts, out_dir, inv_dir, site, formats):
     now = utc_now()
     generated_at = iso_utc(now)
     requested = [h for h in (opts.host or []) if isinstance(h, str) and h]
+    ignore_names = {h.strip() for h in (getattr(opts, "ignore_hosts", "") or "").split(",") if h.strip()}
     if requested:
         names = sorted(set(requested))
         full = False
     else:
         names = sorted(enum["hosts"].keys())
         full = True
+    ignored_names = sorted(n for n in names if n in ignore_names)
+    if ignored_names:
+        ignored_set = set(ignored_names)
+        names = [n for n in names if n not in ignored_set]
     missing_from_enum = [n for n in names if n not in enum["hosts"]] if requested else []
     run_notes = []
+    if ignored_names:
+        run_notes.append(f"hosts ignored by --ignore-hosts: {len(ignored_names)} ({', '.join(ignored_names)})")
     if enum.get("services_error"):
         run_notes.append(f"inventory service query failed: {enum.get('services_error')}")
     if missing_from_enum:
         run_notes.append("requested hosts not in enumeration: " + ", ".join(missing_from_enum))
+    direct_collection_dir = getattr(opts, "direct_collection_dir", None)
+    if direct_collection_dir and not Path(direct_collection_dir).is_dir():
+        run_notes.append(f"direct collection directory not found: {direct_collection_dir}")
 
     enumeration = {
         "source": enum["source"],
@@ -1821,7 +2198,8 @@ def export_locked(opts, out_dir, inv_dir, site, formats):
         entry = enum["hosts"].get(name)
         if entry is None:
             entry = {"name": name, "address": None, "state": None, "monitoring": build_monitoring(None, None, None)}
-        rec = load_host_record(entry, inv_dir, site, opts.max_file_bytes, now, opts.max_source_age_hours, generated_at)
+        rec = load_host_record(entry, inv_dir, site, opts.max_file_bytes, now, opts.max_source_age_hours, generated_at,
+                               direct_collection_dir=direct_collection_dir)
         enrich_from_labels(rec)
         enrich_from_agent_cache(rec, cache_dir, opts.max_file_bytes)
         rec["quality"]["missing_fields"] = build_missing_fields(rec["domains"], rec["inventory"]["status"])
@@ -1876,7 +2254,8 @@ def export_locked(opts, out_dir, inv_dir, site, formats):
         "source_tree_format": SOURCE_TREE_FORMAT,
         "inventory_adapter": INVENTORY_ADAPTER,
         "inventory_dir": str(inv_dir),
-        "scope": {"selected_hosts": requested, "full_enumeration": full},
+        "direct_collection_dir": direct_collection_dir,
+        "scope": {"selected_hosts": requested, "full_enumeration": full, "ignored_hosts": ignored_names},
         "enumeration": enumeration,
         "formats": formats,
         "baseline": opts.baseline,
@@ -1940,7 +2319,7 @@ def export_locked(opts, out_dir, inv_dir, site, formats):
     print(
         f"run_id={run_id} run_status={run_status} coverage={coverage.get('status')} hosts_in_scope={counts['hosts_in_scope']} "
         f"inventory_ok={counts['inventory_ok']} inventory_missing={counts['inventory_missing']} "
-        f"inventory_error={counts['inventory_error']} output_dir={run_dir}"
+        f"inventory_error={counts['inventory_error']} ignored_hosts={len(ignored_names)} output_dir={run_dir}"
     )
     if opts.strict and (run_status != "complete" or coverage.get("status") != "complete"):
         return 1
@@ -2028,6 +2407,39 @@ def _synthetic_full_tree(hostname="synthetic-full"):
         {"manager": "systemd", "name": "cups.service", "display_name": "CUPS", "state": "inactive", "sub_state": "dead", "start_mode": "disabled", "enabled_state": "disabled"},
     ]}, "Nodes": {}}}}
     return tree
+
+
+def _synthetic_direct_collection(hostname="host-direct", ram=8589934592):
+    """Synthetic direct collector JSON (schema documentary-direct-collection-1) with fake values."""
+    return {
+        "schema": "documentary-direct-collection-1",
+        "hostname": hostname,
+        "collected_at": 1767225600,
+        "os": {"name": "Synthetic Linux", "version": "24.04", "family": "debian",
+               "arch": "x86_64", "kernel_version": "6.8.0-test"},
+        "system": {"manufacturer": "Synthetic Vendor", "model": "Direct Model",
+                   "product": "Direct Product", "serial": "DIRECT-0001",
+                   "uuid": "00000000-0000-0000-0000-000000000002"},
+        "cpu": {"model": "Synthetic Direct CPU", "vendor": "synthetic", "arch": "x86_64",
+                "cpus": 1, "cores": 2, "threads": 4},
+        "memory": {"total_ram_usable_bytes": ram, "total_swap_bytes": 1073741824},
+        "disks": [{"device": "sda", "size_bytes": 21474836480, "type": "disk", "model": "Synthetic Disk"}],
+        "filesystems": [{"mountpoint": "/", "device": "/dev/sda1", "fstype": "ext4",
+                         "total_bytes": 20000000000, "used_bytes": 5000000000,
+                         "available_bytes": 15000000000, "use_percent": 25}],
+        "interfaces": [{"name": "eth0", "mac": "02:00:00:00:00:10", "state": "up"},
+                       {"name": "lo", "mac": "00:00:00:00:00:00", "state": "up"}],
+        "addresses": [{"address": "198.51.100.20", "device": "eth0", "family": "ipv4",
+                       "netmask": "255.255.255.0", "prefix_length": 24}],
+        "packages": [{"name": "direct-pkg-a", "version": "1.0", "package_type": "dpkg"},
+                     {"name": "direct-pkg-b", "version": "2.0", "package_type": "dpkg"}],
+        "services": [
+            {"manager": "systemd", "name": "ssh.service", "display_name": "OpenSSH", "state": "active",
+             "sub_state": "running", "start_mode": "", "enabled_state": "enabled"},
+            {"manager": "systemd", "name": "cron.service", "display_name": "Periodic", "state": "inactive",
+             "sub_state": "dead", "start_mode": "", "enabled_state": "disabled"},
+        ],
+    }
 
 
 def self_test():
@@ -2302,6 +2714,98 @@ def self_test():
               and hc["inventory"]["sources"].get("services") == "checkmk_agent_cache")
         check("agent cache provenance recorded", (hc["inventory"].get("agent_cache") or {}).get("sections_used") == ["mem", "df_v2", "systemd_units"] and bool(hc["inventory"]["services_collected_at"]),
               str(hc["inventory"].get("agent_cache")))
+
+        direct_dir = tmp / "direct"
+        direct_dir.mkdir()
+        (direct_dir / "host-direct.json").write_text(json.dumps(_synthetic_direct_collection("host-direct")), encoding="utf-8")
+        (direct_dir / "host-a.json").write_text(json.dumps(_synthetic_direct_collection("host-a", ram=11111111111)), encoding="utf-8")
+        bad_direct = tmp / "direct_bad"
+        bad_direct.mkdir()
+        (bad_direct / "host-a.json").write_text(json.dumps({"schema": "wrong-schema"}), encoding="utf-8")
+        check("direct collection schema validated", read_direct_collection(str(bad_direct), "host-a", 1024 * 1024) is None)
+        hosts_dc = tmp / "hosts-dc.json"
+        hosts_dc.write_text(json.dumps(["host-a", "host-direct", "host-ignored"]), encoding="utf-8")
+        out_dc = tmp / "out_dc"
+        before = runs_of(out_dc)
+        rc, log_dc = run_cli(["--site", "demo", "--inventory-dir", str(inv), "--output-dir", str(out_dc),
+                              "--host-list-json", str(hosts_dc), "--direct-collection-dir", str(direct_dir),
+                              "--ignore-hosts", "host-ignored"])
+        run_dc = out_dc / "runs" / sorted(runs_of(out_dc) - before)[0]
+        man_dc = read_json(run_dc / "manifest.json")
+        snap_dc = read_json(run_dc / "inventory.json")
+        recs_dc = {r["hostname"]: r for r in snap_dc["hosts"]}
+        counts_dc = man_dc.get("counts") or {}
+        check("direct collection fills missing host domains",
+              rc == 0 and recs_dc["host-direct"]["inventory"]["status"] == "missing"
+              and recs_dc["host-direct"]["inventory"]["source_file"] is None
+              and all(recs_dc["host-direct"]["domains"].get(d) == "ok"
+                      for d in ("os", "system", "cpu", "memory", "storage", "interfaces", "addresses", "packages", "services"))
+              and [m["field"] for m in recs_dc["host-direct"]["quality"]["missing_fields"]] == ["software"],
+              json.dumps({"domains": recs_dc["host-direct"]["domains"], "missing": recs_dc["host-direct"]["quality"]["missing_fields"]}))
+        check("direct collection source recorded",
+              all((recs_dc["host-direct"]["inventory"]["sources"] or {}).get(d) == "direct_collection"
+                  for d in ("os", "system", "cpu", "memory", "storage", "interfaces", "addresses", "packages", "services"))
+              and (recs_dc["host-direct"]["direct_collection"] or {}).get("file") == "host-direct.json"
+              and (recs_dc["host-direct"]["direct_collection"] or {}).get("collected_at") == "2026-01-01T00:00:00Z",
+              json.dumps(recs_dc["host-direct"].get("direct_collection")))
+        check("direct collection extracts packages and services",
+              [p["name"] for p in recs_dc["host-direct"]["inventory"]["packages"]] == ["direct-pkg-a", "direct-pkg-b"]
+              and [s["name"] for s in recs_dc["host-direct"]["inventory"]["services"]] == ["cron.service", "ssh.service"]
+              and recs_dc["host-direct"]["inventory"]["services_collected_at"] == "2026-01-01T00:00:00Z"
+              and (recs_dc["host-direct"]["inventory"]["storage"].get("disks") or [{}])[0].get("size_bytes") == 21474836480
+              and (recs_dc["host-direct"]["inventory"]["storage"].get("filesystems") or [{}])[0].get("used_percent") == "25")
+        check("direct collection overrides tree domains it supplies",
+              recs_dc["host-a"]["inventory"]["memory"]["total_ram_usable_bytes"] == 11111111111
+              and (recs_dc["host-a"]["inventory"]["sources"] or {}).get("memory") == "direct_collection"
+              and [i["name"] for i in recs_dc["host-a"]["inventory"]["interfaces"]] == ["eth0", "lo"]
+              and [a["address"] for a in recs_dc["host-a"]["inventory"]["addresses"]] == ["198.51.100.20"]
+              and (recs_dc["host-a"]["inventory"]["sources"] or {}).get("os") == "direct_collection"
+              and recs_dc["host-a"]["domains"].get("os") == "ok"
+              and recs_dc["host-a"]["quality"]["missing_fields"] == [],
+              json.dumps(recs_dc["host-a"]["domains"]))
+        check("direct collection keeps tree domain data it does not supply",
+              recs_dc["host-a"]["domains"].get("software") == "ok"
+              and (recs_dc["host-a"]["inventory"]["sources"] or {}).get("software") != "direct_collection"
+              and len(recs_dc["host-a"]["inventory"]["software"]) == 5
+              and recs_dc["host-a"]["inventory"]["memory"]["total_vmalloc_bytes"] == 35184372087808,
+              json.dumps(recs_dc["host-a"]["inventory"].get("sources")))
+        check("direct collection makes coverage complete",
+              (man_dc.get("coverage") or {}).get("status") == "complete"
+              and counts_dc.get("hosts_in_scope") == 2
+              and counts_dc.get("hosts_with_direct_collection") == 2
+              and "host-ignored" not in recs_dc,
+              json.dumps({"coverage": man_dc.get("coverage"), "counts": counts_dc}))
+        check("ignored host logged and excluded from scope",
+              (man_dc.get("scope") or {}).get("ignored_hosts") == ["host-ignored"]
+              and any("ignored by --ignore-hosts: 1" in str(e) for e in man_dc.get("errors") or []),
+              json.dumps(man_dc.get("scope")))
+        hosts_rows = list(csv.DictReader((run_dc / "hosts.csv").read_text(encoding="utf-8").splitlines()))
+        direct_row = next((r for r in hosts_rows if r.get("hostname") == "host-direct"), {})
+        check("direct collection counts in hosts.csv",
+              direct_row.get("packages_count") == "2" and direct_row.get("services_count") == "2"
+              and direct_row.get("disks_count") == "1" and direct_row.get("software_count") == "0",
+              str(direct_row))
+        sw_csv_dc = (run_dc / "software.csv").read_text(encoding="utf-8")
+        svc_csv_dc = (run_dc / "services.csv").read_text(encoding="utf-8")
+        check("direct collection rows in csv tables",
+              "package,direct-pkg-a,1.0" in sw_csv_dc and "systemd,ssh.service" in svc_csv_dc)
+        try:
+            pdf_dc_mod = _load_pdf_renderer()
+            check("pdf label for direct collection source",
+                  getattr(pdf_dc_mod, "SOURCE_LABELS", {}).get("direct_collection") == "Raccolta diretta (script locale)")
+            pdf_dc_ok, _pdf_dc_err = pdf_dc_mod.pdf_available()
+        except Exception:
+            pdf_dc_ok = False
+        if pdf_dc_ok:
+            out_dc_pdf = tmp / "out_dc_pdf"
+            rc_dc_pdf, log_dc_pdf = run_cli(["--site", "demo", "--inventory-dir", str(inv), "--output-dir", str(out_dc_pdf),
+                                             "--host-list-json", str(hosts_dc), "--direct-collection-dir", str(direct_dir),
+                                             "--ignore-hosts", "host-ignored", "--host", "host-direct",
+                                             "--formats", "json,pdf,csv", "--pdf-invariant"])
+            run_dc_pdf = out_dc_pdf / "runs" / sorted((out_dc_pdf / "runs").iterdir())[0]
+            pdf_dc_bytes = (run_dc_pdf / "inventario.pdf").read_bytes() if (run_dc_pdf / "inventario.pdf").is_file() else b""
+            check("pdf generated with direct collection", rc_dc_pdf == 0 and pdf_dc_bytes.startswith(b"%PDF") and len(pdf_dc_bytes) > 5000,
+                  f"rc={rc_dc_pdf} size={len(pdf_dc_bytes)} log={log_dc_pdf[:200]}")
 
         put(inv3 / "host-full.json", _synthetic_full_tree("host-full"))
         try:

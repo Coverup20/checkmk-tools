@@ -1,0 +1,23 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Idempotent post-install script for documentary-inventory-agent.
+
+VERSION="0.3.0"
+
+set -e
+
+install -d -m 0755 /var/lib/check_mk_agent/documentary_services
+install -d -m 0755 /var/lib/documentary-inventory
+
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ -z "${2:-}" ]; then
+        systemctl enable --now documentary-inventory-collect.timer >/dev/null 2>&1 || true
+    else
+        systemctl try-restart documentary-inventory-collect.timer >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

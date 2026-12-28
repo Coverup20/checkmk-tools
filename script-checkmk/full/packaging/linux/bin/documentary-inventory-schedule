@@ -1,0 +1,305 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Administrative CLI for the documentary inventory schedule.
+# Reads and updates /etc/documentary-inventory-agent.conf while preserving
+# unrelated keys and comments.
+
+VERSION="0.1.0"
+
+CONFIG_FILE="${DOCUMENTARY_INVENTORY_CONFIG:-/etc/documentary-inventory-agent.conf}"
+SCHEDULE_LIB="${DOCUMENTARY_SCHEDULE_LIB:-/usr/local/lib/documentary-inventory/schedule.sh}"
+CONFIG_TMP=""
+
+cleanup() {
+    if [ -n "$CONFIG_TMP" ]; then
+        rm -f -- "$CONFIG_TMP" "$CONFIG_TMP.next" 2>/dev/null || true
+    fi
+}
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+
+usage() {
+    cat <<EOF
+Usage: documentary-inventory-schedule [COMMAND] [OPTIONS]
+
+Commands:
+  show                     Show current configuration and schedule (default)
+  set [OPTIONS]            Update schedule values in $CONFIG_FILE
+  validate                 Validate current configuration (exit 1 if invalid)
+  latest                   Print latest scheduled occurrence (local time)
+  next                     Print next scheduled occurrence (local time)
+  help                     Show this help
+
+set options:
+  --day N                  Day of month 1-31 (clamped to short months)
+  --time HH:MM             Local time 00:00-23:59
+  --months N               Every N months 1-12 (default 1)
+  --anchor YYYY-MM         Anchor month; empty means every month
+  --clear-anchor           Clear the anchor month (every month)
+
+Examples:
+  documentary-inventory-schedule show
+  documentary-inventory-schedule set --day 31 --time 04:30 --months 2 --anchor 2026-01
+  documentary-inventory-schedule set --clear-anchor
+EOF
+}
+
+die() {
+    printf 'documentary-inventory-schedule: %s\n' "$*" >&2
+    exit 1
+}
+
+require_lib() {
+    [ -r "$SCHEDULE_LIB" ] || die "schedule library not readable: $SCHEDULE_LIB"
+    # shellcheck source=/dev/null
+    . "$SCHEDULE_LIB"
+}
+
+print_values() {
+    printf 'Config file: %s\n' "$CONFIG_FILE"
+    printf 'SCHEDULE_DAY=%s\n' "${DI_SCHEDULE_DAY:-}"
+    printf 'SCHEDULE_TIME=%s\n' "${DI_SCHEDULE_TIME:-}"
+    printf 'SCHEDULE_MONTHS=%s\n' "${DI_SCHEDULE_MONTHS:-}"
+    printf 'SCHEDULE_ANCHOR=%s\n' "${DI_SCHEDULE_ANCHOR:-}"
+    printf 'COLLECT_ENABLED=%s\n' "${DI_COLLECT_ENABLED:-}"
+    printf 'HOSTNAME_OVERRIDE=%s\n' "${DI_HOSTNAME_OVERRIDE:-}"
+}
+
+cmd_show() {
+    require_lib
+    di_config_load "$CONFIG_FILE" || true
+    print_values
+    if di_schedule_valid; then
+        _now=$(date +%s)
+        printf 'Schedule status: valid\n'
+        _latest=$(di_latest_occurrence_epoch "$_now" 2>/dev/null) || _latest=""
+        _next=$(di_next_occurrence_epoch "$_now" 2>/dev/null) || _next=""
+        printf 'Latest occurrence: %s\n' "$(di_format_epoch "$_latest")"
+        printf 'Next occurrence: %s\n' "$(di_format_epoch "$_next")"
+    else
+        printf 'Schedule status: invalid (plugins fall back to interval mode)\n'
+    fi
+}
+
+cmd_validate() {
+    require_lib
+    di_config_load "$CONFIG_FILE" || true
+    if di_schedule_valid; then
+        printf 'schedule valid\n'
+        return 0
+    fi
+    printf 'schedule invalid\n' >&2
+    return 1
+}
+
+cmd_occurrence() {
+    _which=$1
+    require_lib
+    di_config_load "$CONFIG_FILE" || true
+    di_schedule_valid || die "schedule invalid in $CONFIG_FILE"
+    _now=$(date +%s)
+    if [ "$_which" = "latest" ]; then
+        _epoch=$(di_latest_occurrence_epoch "$_now") || die "cannot compute latest occurrence"
+    else
+        _epoch=$(di_next_occurrence_epoch "$_now") || die "cannot compute next occurrence"
+    fi
+    di_format_epoch "$_epoch"
+    printf '\n'
+}
+
+update_key() {
+    _uk_file=$1
+    _uk_key=$2
+    _uk_val=$3
+    _uk_out="${_uk_file}.next"
+    awk -v key="$_uk_key" -v val="$_uk_val" '
+        BEGIN { done = 0 }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            probe = line
+            sub(/^[[:space:]]*/, "", probe)
+            if (index(probe, key) == 1) {
+                rest = substr(probe, length(key) + 1)
+                sub(/^[[:space:]]*/, "", rest)
+                if (substr(rest, 1, 1) == "=") {
+                    if (!done) {
+                        printf "%s=%s\n", key, val
+                        done = 1
+                    }
+                    next
+                }
+            }
+            print line
+        }
+        END {
+            if (!done) printf "%s=%s\n", key, val
+        }
+    ' "$_uk_file" > "$_uk_out" || return 1
+    mv -f "$_uk_out" "$_uk_file"
+}
+
+cmd_set() {
+    new_day=""
+    day_set=0
+    new_time=""
+    time_set=0
+    new_months=""
+    months_set=0
+    new_anchor=""
+    anchor_set=0
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --day)
+                [ $# -ge 2 ] || die "--day requires a value"
+                new_day=$2
+                day_set=1
+                shift 2
+                ;;
+            --time)
+                [ $# -ge 2 ] || die "--time requires a value"
+                new_time=$2
+                time_set=1
+                shift 2
+                ;;
+            --months)
+                [ $# -ge 2 ] || die "--months requires a value"
+                new_months=$2
+                months_set=1
+                shift 2
+                ;;
+            --anchor)
+                [ $# -ge 2 ] || die "--anchor requires a value (use \"\" or --clear-anchor to clear)"
+                new_anchor=$2
+                anchor_set=1
+                shift 2
+                ;;
+            --clear-anchor)
+                new_anchor=""
+                anchor_set=1
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "unknown option for set: $1"
+                ;;
+        esac
+    done
+
+    if [ "$day_set" = "0" ] && [ "$time_set" = "0" ] && \
+        [ "$months_set" = "0" ] && [ "$anchor_set" = "0" ]; then
+        die "set requires at least one of --day, --time, --months, --anchor"
+    fi
+
+    require_lib
+    config_existed=0
+    if di_config_load "$CONFIG_FILE"; then
+        config_existed=1
+    else
+        DI_SCHEDULE_DAY="2"
+        DI_SCHEDULE_TIME="06:00"
+        DI_SCHEDULE_MONTHS="1"
+        DI_SCHEDULE_ANCHOR=""
+        DI_COLLECT_ENABLED="1"
+        DI_HOSTNAME_OVERRIDE=""
+    fi
+
+    [ "$day_set" = "1" ] && DI_SCHEDULE_DAY=$new_day
+    [ "$time_set" = "1" ] && DI_SCHEDULE_TIME=$new_time
+    [ "$months_set" = "1" ] && DI_SCHEDULE_MONTHS=$new_months
+    [ "$anchor_set" = "1" ] && DI_SCHEDULE_ANCHOR=$new_anchor
+
+    di_schedule_valid || die "invalid schedule values (day 1-31, time HH:MM, months 1-12, anchor YYYY-MM)"
+
+    canonical_anchor=""
+    if [ "$DI_HAS_ANCHOR" = "1" ]; then
+        canonical_anchor=$(printf '%04d-%02d' "$DI_ANCHOR_YEAR" "$DI_ANCHOR_MONTH")
+    fi
+
+    if [ -e "$CONFIG_FILE" ] && [ ! -w "$CONFIG_FILE" ]; then
+        die "config file is not writable: $CONFIG_FILE"
+    fi
+    _dir=${CONFIG_FILE%/*}
+    [ -d "$_dir" ] || die "config directory does not exist: $_dir"
+
+    CONFIG_TMP=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || die "cannot create temporary file in $_dir"
+    if [ "$config_existed" = "1" ]; then
+        cat "$CONFIG_FILE" > "$CONFIG_TMP" || die "cannot read $CONFIG_FILE"
+        # Ensure the file ends with a newline before appending missing keys.
+        if [ -s "$CONFIG_TMP" ] && [ "$(tail -c 1 "$CONFIG_TMP" | wc -l)" -eq 0 ]; then
+            printf '\n' >> "$CONFIG_TMP"
+        fi
+    else
+        {
+            printf '# SPDX-License-Identifier: GPL-2.0-only\n'
+            printf '# Documentary inventory schedule (monthly recurrence)\n'
+            printf 'COLLECT_ENABLED=1\n'
+            printf 'HOSTNAME_OVERRIDE=\n'
+        } > "$CONFIG_TMP"
+    fi
+
+    update_key "$CONFIG_TMP" SCHEDULE_DAY "$DI_DAY" || die "failed to update SCHEDULE_DAY"
+    update_key "$CONFIG_TMP" SCHEDULE_TIME "$DI_SCHEDULE_TIME" || die "failed to update SCHEDULE_TIME"
+    update_key "$CONFIG_TMP" SCHEDULE_MONTHS "$DI_MONTHS" || die "failed to update SCHEDULE_MONTHS"
+    update_key "$CONFIG_TMP" SCHEDULE_ANCHOR "$canonical_anchor" || die "failed to update SCHEDULE_ANCHOR"
+
+    if [ "$config_existed" = "1" ]; then
+        cat "$CONFIG_TMP" > "$CONFIG_FILE" || die "cannot write $CONFIG_FILE"
+    else
+        install -m 0644 "$CONFIG_TMP" "$CONFIG_FILE" || die "cannot create $CONFIG_FILE"
+    fi
+
+    printf 'Updated %s\n' "$CONFIG_FILE"
+    di_config_load "$CONFIG_FILE" || true
+    print_values
+    _now=$(date +%s)
+    _next=$(di_next_occurrence_epoch "$_now" 2>/dev/null) || _next=""
+    if [ -n "$_next" ]; then
+        printf 'Next occurrence: %s\n' "$(di_format_epoch "$_next")"
+    fi
+}
+
+main() {
+    cmd="${1:-show}"
+    case "$cmd" in
+        show)
+            shift || true
+            [ $# -eq 0 ] || die "show takes no arguments"
+            cmd_show
+            ;;
+        set)
+            shift
+            cmd_set "$@"
+            ;;
+        validate)
+            shift || true
+            [ $# -eq 0 ] || die "validate takes no arguments"
+            cmd_validate
+            ;;
+        latest)
+            shift || true
+            [ $# -eq 0 ] || die "latest takes no arguments"
+            cmd_occurrence latest
+            ;;
+        next)
+            shift || true
+            [ $# -eq 0 ] || die "next takes no arguments"
+            cmd_occurrence next
+            ;;
+        help|-h|--help)
+            usage
+            ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

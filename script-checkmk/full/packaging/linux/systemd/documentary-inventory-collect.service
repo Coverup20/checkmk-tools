@@ -1,0 +1,12 @@
+[Unit]
+Description=Documentary inventory local JSON snapshot collector
+After=local-fs.target
+ConditionPathExists=/usr/local/lib/documentary-inventory/documentary_inventory_linux.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/documentary-inventory/collect.sh
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+NoNewPrivileges=yes

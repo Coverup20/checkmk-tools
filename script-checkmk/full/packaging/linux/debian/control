@@ -1,0 +1,18 @@
+Package: documentary-inventory-agent
+Version: 0.3.0
+Architecture: all
+Maintainer: Checkmk Tools Maintainers <maintainers@example.invalid>
+Section: admin
+Priority: optional
+Recommends: check-mk-agent
+Suggests: systemd
+Description: Checkmk documentary inventory and services agent plugins for Linux
+ This package installs Checkmk Linux agent plugins that collect systemd
+ service state (documentary_services) and hardware/software inventory
+ (mk_inventory), together with their configuration files.
+ .
+ It also provides a standalone documentary inventory collector, a shared
+ schedule configuration (/etc/documentary-inventory-agent.conf) with day,
+ time, recurrence and anchor month, an administrative CLI and a systemd
+ timer that writes a local JSON snapshot to
+ /var/lib/documentary-inventory/<hostname>.json.

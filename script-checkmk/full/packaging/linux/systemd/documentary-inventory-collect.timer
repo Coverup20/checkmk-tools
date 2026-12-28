@@ -1,0 +1,11 @@
+[Unit]
+Description=Documentary inventory local JSON snapshot schedule poll
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=1m
+Persistent=true
+Unit=documentary-inventory-collect.service
+
+[Install]
+WantedBy=timers.target
