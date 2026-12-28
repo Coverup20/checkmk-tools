@@ -5,11 +5,13 @@
 #
 # Checkmk agent plugin: documentary system services (systemd).
 # Emits a single section <<<documentary_services:sep(124)>>> with one line
-# per service unit. The collection runs at most once per INTERVAL seconds
-# (default 30 days); in between the cached output is printed.
+# per service unit. When /etc/documentary-inventory-agent.conf contains a
+# valid schedule (day/time/months/anchor), a new collection runs only once
+# per scheduled occurrence and the cached output is printed in between.
+# Without a valid schedule the fallback INTERVAL seconds behavior is used.
 # Install as /usr/lib/check_mk_agent/plugins/documentary_services (0755).
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 INTERVAL="${DOCUMENTARY_SERVICES_INTERVAL:-2592000}"
 CONFIG="/etc/check_mk/documentary_services.cfg"
 if [ -r "$CONFIG" ]; then
@@ -26,10 +28,33 @@ sanitize() {
 }
 
 now=$(date +%s)
+
+SCHEDULE_LIB="${DOCUMENTARY_SCHEDULE_LIB:-/usr/local/lib/documentary-inventory/schedule.sh}"
+scheduled=0
+schedule_latest=""
+if [ -r "$SCHEDULE_LIB" ]; then
+    # shellcheck source=/dev/null
+    . "$SCHEDULE_LIB"
+    di_load_config
+    if di_schedule_valid; then
+        if schedule_latest=$(di_latest_occurrence_epoch "$now"); then
+            case "$schedule_latest" in
+                ''|*[!0-9]*) schedule_latest="" ;;
+                *) scheduled=1 ;;
+            esac
+        fi
+    fi
+fi
+
 if [ -s "$CACHE_FILE" ] && [ -f "$STAMP_FILE" ]; then
     last=$(cat "$STAMP_FILE" 2>/dev/null || echo 0)
     case "$last" in (*[!0-9]*|'') last=0 ;; esac
-    if [ $((now - last)) -lt "$INTERVAL" ]; then
+    if [ "$scheduled" = "1" ]; then
+        if [ "$last" -ge "$schedule_latest" ]; then
+            cat "$CACHE_FILE"
+            exit 0
+        fi
+    elif [ $((now - last)) -lt "$INTERVAL" ]; then
         cat "$CACHE_FILE"
         exit 0
     fi

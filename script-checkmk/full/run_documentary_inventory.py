@@ -11,12 +11,14 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.1.1"
+VERSION = "0.1.4"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SITE_ROOT = os.environ.get("OMD_ROOT") or os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 SITE_NAME = os.environ.get("OMD_SITE") or os.path.basename(SITE_ROOT)
 EXPORTER = os.path.join(SCRIPT_DIR, "check_documentary_inventory.py")
 OUT_DIR = os.path.join(SITE_ROOT, "var", "documentary_inventory", "monthly")
+DIRECT_COLLECTION_DIR = os.path.join(SITE_ROOT, "var", "documentary_inventory", "direct-collection")
+IGNORE_HOSTS = "punch-tunnels,Nsec8-Stable,pietrelli-77,srv-gsrmonitor,srv-monitoring-sp,box-lab00,mr-gray,nb-marzio-0625,ns-lab00,proxmox-home,FW-Laboratorio"
 KEEP_RUNS = 13
 MAX_SOURCE_AGE_HOURS = 840
 
@@ -59,6 +61,8 @@ def main():
         "--output-dir", OUT_DIR, "--formats", "json,pdf,csv",
         "--language", "it", "--document-title", "Inventario hardware e software",
         "--max-source-age-hours", str(MAX_SOURCE_AGE_HOURS),
+        "--direct-collection-dir", DIRECT_COLLECTION_DIR,
+        "--ignore-hosts", IGNORE_HOSTS,
     ]
     if baseline:
         command.extend(["--baseline", baseline])

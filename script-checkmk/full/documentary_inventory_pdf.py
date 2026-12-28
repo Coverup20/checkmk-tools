@@ -12,7 +12,7 @@ import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-MODULE_VERSION = "0.2.0"
+MODULE_VERSION = "0.3.0"
 VERSION = MODULE_VERSION
 
 try:
@@ -74,6 +74,9 @@ KIND_LABELS = {
     "local_check": "Local check",
     "package": "Pacchetto",
 }
+SOURCE_LABELS = {
+    "direct_collection": "Raccolta diretta (script locale)",
+}
 
 _PDF_CONTEXT = {"title": "", "site": "", "run_id": "", "font": "Helvetica", "font_bold": "Helvetica-Bold"}
 
@@ -109,61 +112,62 @@ def _register_fonts(font_dir=None):
     return "Helvetica", "Helvetica-Bold"
 
 
-class NumberedCanvas(pdfcanvas.Canvas):
-    def __init__(self, *args, **kwargs):
-        pdfcanvas.Canvas.__init__(self, *args, **kwargs)
-        self._saved_page_states = []
+if _REPORTLAB_ERROR is None:
+    class NumberedCanvas(pdfcanvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            pdfcanvas.Canvas.__init__(self, *args, **kwargs)
+            self._saved_page_states = []
 
-    def showPage(self):
-        self._saved_page_states.append(dict(self.__dict__))
-        self._startPage()
+        def showPage(self):
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
 
-    def save(self):
-        total = len(self._saved_page_states)
-        for state in self._saved_page_states:
-            self.__dict__.update(state)
-            self._draw_header_footer(total)
-            pdfcanvas.Canvas.showPage(self)
-        pdfcanvas.Canvas.save(self)
+        def save(self):
+            total = len(self._saved_page_states)
+            for state in self._saved_page_states:
+                self.__dict__.update(state)
+                self._draw_header_footer(total)
+                pdfcanvas.Canvas.showPage(self)
+            pdfcanvas.Canvas.save(self)
 
-    def _draw_header_footer(self, total):
-        ctx = _PDF_CONTEXT
-        page = self._pageNumber
-        width, height = A4
-        margin = 20 * mm
-        self.saveState()
-        if page > 1:
-            self.setFont(ctx["font"], 7.5)
-            self.setFillColor(HexColor(COL_MUTED))
-            self.drawString(margin, height - 13 * mm, ctx["title"])
-            self.drawRightString(width - margin, height - 13 * mm, ctx["site"])
+        def _draw_header_footer(self, total):
+            ctx = _PDF_CONTEXT
+            page = self._pageNumber
+            width, height = A4
+            margin = 20 * mm
+            self.saveState()
+            if page > 1:
+                self.setFont(ctx["font"], 7.5)
+                self.setFillColor(HexColor(COL_MUTED))
+                self.drawString(margin, height - 13 * mm, ctx["title"])
+                self.drawRightString(width - margin, height - 13 * mm, ctx["site"])
+                self.setStrokeColor(HexColor(COL_GRID))
+                self.setLineWidth(0.4)
+                self.line(margin, height - 14.5 * mm, width - margin, height - 14.5 * mm)
             self.setStrokeColor(HexColor(COL_GRID))
             self.setLineWidth(0.4)
-            self.line(margin, height - 14.5 * mm, width - margin, height - 14.5 * mm)
-        self.setStrokeColor(HexColor(COL_GRID))
-        self.setLineWidth(0.4)
-        self.line(margin, 15 * mm, width - margin, 15 * mm)
-        self.setFont(ctx["font"], 7.5)
-        self.setFillColor(HexColor(COL_MUTED))
-        self.drawString(margin, 11 * mm, "Riservato \u00b7 " + ctx["run_id"])
-        self.drawRightString(width - margin, 11 * mm, "Pagina %d di %d" % (page, total))
-        self.restoreState()
+            self.line(margin, 15 * mm, width - margin, 15 * mm)
+            self.setFont(ctx["font"], 7.5)
+            self.setFillColor(HexColor(COL_MUTED))
+            self.drawString(margin, 11 * mm, "Riservato \u00b7 " + ctx["run_id"])
+            self.drawRightString(width - margin, 11 * mm, "Pagina %d di %d" % (page, total))
+            self.restoreState()
 
 
-class _InventoryDoc(BaseDocTemplate):
-    def __init__(self, filename, **kwargs):
-        BaseDocTemplate.__init__(self, filename, **kwargs)
-        frame = Frame(20 * mm, 20 * mm, A4[0] - 40 * mm, A4[1] - 40 * mm, id="main",
-                      leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
-        self.addPageTemplates([PageTemplate(id="main", frames=[frame])])
+    class _InventoryDoc(BaseDocTemplate):
+        def __init__(self, filename, **kwargs):
+            BaseDocTemplate.__init__(self, filename, **kwargs)
+            frame = Frame(20 * mm, 20 * mm, A4[0] - 40 * mm, A4[1] - 40 * mm, id="main",
+                          leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+            self.addPageTemplates([PageTemplate(id="main", frames=[frame])])
 
-    def afterFlowable(self, flowable):
-        if isinstance(flowable, Paragraph):
-            name = flowable.style.name
-            if name == "InvH1":
-                self.notify("TOCEntry", (0, flowable.getPlainText(), self.page))
-            elif name == "InvH2":
-                self.notify("TOCEntry", (1, flowable.getPlainText(), self.page))
+        def afterFlowable(self, flowable):
+            if isinstance(flowable, Paragraph):
+                name = flowable.style.name
+                if name == "InvH1":
+                    self.notify("TOCEntry", (0, flowable.getPlainText(), self.page))
+                elif name == "InvH2":
+                    self.notify("TOCEntry", (1, flowable.getPlainText(), self.page))
 
 
 def _styles(font, font_bold):
@@ -343,7 +347,11 @@ def _host_section(index, rec, st):
                 ("Errori", "; ".join(quality.get("errors") or []) or "nessuno"),
             ], st))
             return flow
-        flow.append(_p("Nessun albero HW/SW Inventory disponibile per questo host (%s): i dati riportati provengono dalle fonti Checkmk disponibili (etichette host e cache agente)." % label, st["Body"]))
+        if rec.get("direct_collection"):
+            note = "Nessun albero HW/SW Inventory disponibile per questo host (%s): i dati riportati provengono dalla raccolta diretta locale e dalle altre fonti Checkmk disponibili." % label
+        else:
+            note = "Nessun albero HW/SW Inventory disponibile per questo host (%s): i dati riportati provengono dalle fonti Checkmk disponibili (etichette host e cache agente)." % label
+        flow.append(_p(note, st["Body"]))
 
     flow.append(_p("Identita' e sistema", st["InvH3"]))
     flow.append(_kv_table(_host_identity_pairs(rec), st))
@@ -454,21 +462,33 @@ def _host_section(index, rec, st):
         flow.append(_p("Errori di qualita': " + "; ".join(str(e) for e in quality.get("errors") or []), st["BodySmall"]))
 
     prov = rec.get("provenance") or {}
+    direct = rec.get("direct_collection") or inv.get("direct_collection") or {}
     flow.append(_p("Provenienza", st["InvH3"]))
     observed = inv.get("observed_at") or inv.get("services_collected_at") or inv.get("cache_mtime")
+    if not observed and direct.get("collected_at"):
+        observed = direct.get("collected_at")
     sources = inv.get("sources") or {}
-    sources_text = "; ".join("%s=%s" % (k, v) for k, v in sorted(sources.items())) or "inventory_tree"
+    sources_text = "; ".join("%s=%s" % (k, SOURCE_LABELS.get(v, v)) for k, v in sorted(sources.items())) or "inventory_tree"
     cache = inv.get("agent_cache") or {}
-    flow.append(_kv_table([
+    prov_rows = [
         ("Adapter", prov.get("adapter")),
         ("File sorgente", inv.get("source_file")),
         ("Data modifica file (diagnostica)", inv.get("source_mtime")),
         ("Data raccolta (sorgente)", _fmt_iso(observed) if observed else "non determinabile"),
         ("Cache agente Checkmk", (cache.get("file") or "") + (" " + str(cache.get("mtime")) if cache.get("mtime") else "")),
+    ]
+    if direct:
+        direct_label = direct.get("path") or direct.get("file") or ""
+        if direct.get("mtime"):
+            direct_label = (direct_label + " " + str(direct.get("mtime"))).strip()
+        prov_rows.append(("Raccolta diretta (script locale)", direct_label))
+        prov_rows.append(("Data raccolta diretta", _fmt_iso(direct.get("collected_at")) if direct.get("collected_at") else "non determinabile"))
+    prov_rows.extend([
         ("Fonti per dominio", sources_text),
         ("Freschezza", inv.get("freshness")),
         ("Generato il", prov.get("extracted_at")),
-    ], st))
+    ])
+    flow.append(_kv_table(prov_rows, st))
     return flow
 
 
@@ -486,6 +506,9 @@ def _coverage_rows(records, st):
         else:
             inv_cell = _state_par(STATUS_LABELS.get(status, str(status)), COL_ERR, st)
         observed = inv.get("observed_at") or inv.get("services_collected_at") or inv.get("cache_mtime")
+        direct = rec.get("direct_collection") or inv.get("direct_collection") or {}
+        if not observed and direct.get("collected_at"):
+            observed = direct.get("collected_at")
         rows.append([
             _p(rec.get("hostname"), st["Cell"]),
             inv_cell,
