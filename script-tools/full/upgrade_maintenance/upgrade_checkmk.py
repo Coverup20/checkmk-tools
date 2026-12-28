@@ -32,7 +32,7 @@ import argparse
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 # --- Configuration ---
 DOWNLOAD_DIR = Path("/tmp/checkmk-upgrade")
@@ -216,6 +216,7 @@ def detect_deb_codename():
             if version_id == "20.04": return "focal"
             if version_id == "22.04": return "jammy"
             if version_id == "24.04": return "noble"
+            if version_id == "26.04": return "resolute"
         elif distro_id == "debian":
             if version_id == "11": return "bullseye"
             if version_id == "12": return "bookworm"
