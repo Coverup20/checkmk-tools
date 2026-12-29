@@ -252,7 +252,9 @@ cmd_set() {
     if [ "$config_existed" = "1" ]; then
         cat "$CONFIG_TMP" > "$CONFIG_FILE" || die "cannot write $CONFIG_FILE"
     else
-        install -m 0644 "$CONFIG_TMP" "$CONFIG_FILE" || die "cannot create $CONFIG_FILE"
+        # Avoid GNU install(1): BusyBox on NethSecurity has no install applet.
+        cp "$CONFIG_TMP" "$CONFIG_FILE" || die "cannot create $CONFIG_FILE"
+        chmod 0644 "$CONFIG_FILE" || die "cannot set permissions on $CONFIG_FILE"
     fi
 
     printf 'Updated %s\n' "$CONFIG_FILE"
