@@ -267,6 +267,10 @@ printf '  "filesystems": ['
 df_parsed=""
 if have df; then
     df_out=$(df -PkT -x tmpfs -x devtmpfs -x efivarfs -x squashfs -x overlay 2>/dev/null || true)
+    if [ -z "$df_out" ]; then
+        # BusyBox df does not support -x; -T still provides the fstype column.
+        df_out=$(df -PkT 2>/dev/null || true)
+    fi
     if [ -n "$df_out" ]; then
         df_parsed=$(printf '%s\n' "$df_out" | awk 'BEGIN { OFS="\037" }
 NR > 1 {
