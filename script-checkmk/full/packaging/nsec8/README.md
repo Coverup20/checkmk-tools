@@ -309,6 +309,79 @@ example as `/feed`), copy its public key into `etc/apk/keys/`, set
 `etc/apk/repositories` to `/feed/packages.adb`, then run `apk update` and
 `apk add documentary-inventory-agent` without `--allow-untrusted`.
 
+## Installer (install-documentary-inventory-agent.sh)
+
+`install-documentary-inventory-agent.sh` (version `0.1.0`) installs the
+package on NethSecurity 8 from the signed feed and configures the device so
+the install survives major upgrades. It is POSIX `sh` / BusyBox ash
+compatible (no GNU-only tools) and must be run as root on the firewall.
+
+Feed mode:
+
+1. downloads the feed public key (PEM) from `--key-url` or from the feed URL
+   directory with the default name `documentary-inventory-feed-ecdsa.pem`,
+   validates it contains `BEGIN PUBLIC KEY`, backs up a different existing
+   `/etc/apk/keys/<key-name>` to `/etc/<key-name>.bak-<YYYYMMDD-HHMMSS>` and
+   installs it with mode 0644,
+2. appends the key path to `/etc/sysupgrade.conf` (backing it up to
+   `/etc/sysupgrade.conf.bak-<YYYYMMDD-HHMMSS>` before changing it),
+3. backs up `/etc/apk/repositories.d/customfeeds.list` once to
+   `<file>.bak-<YYYYMMDD-HHMMSS>`, keeps comments and other feeds, removes
+   previous documentary-inventory feed lines ending in `packages.adb` or
+   `feed-ecdsa`, appends the new feed URL atomically and leaves the file
+   unchanged if the same URL is already present,
+4. runs `apk update` and `apk add documentary-inventory-agent`,
+5. verifies the package, `/usr/local/lib/documentary-inventory/collect.sh`,
+   `/etc/documentary-inventory-agent.conf` and the cron block in
+   `/etc/crontabs/root`, then prints the schedule CLI summary
+   (`documentary-inventory-schedule show`).
+
+Options:
+
+- `--feed-url URL`: signed feed index URL ending in `packages.adb`
+  (env `DOC_INV_FEED_URL`); required unless `--offline`.
+- `--key-url URL`: public key PEM URL (env `DOC_INV_FEED_KEY_URL`);
+  default is the feed URL directory plus
+  `/documentary-inventory-feed-ecdsa.pem`.
+- `--key-file PATH`: use a local PEM public key instead of downloading it.
+- `--key-name NAME`: key file name in `/etc/apk/keys` (default
+  `documentary-inventory-feed-ecdsa.pem`, must end in `.pem`, no slashes).
+- `--offline PATH`: install a local `.apk` with
+  `apk add --allow-untrusted PATH`; no feed configuration. With
+  `--key-file` the key is installed and added to `/etc/sysupgrade.conf`
+  unless `--no-sysupgrade`.
+- `--no-sysupgrade`: do not add the key path to `/etc/sysupgrade.conf`.
+- `--dry-run`: print the resolved actions and commands without changing
+  anything.
+- `-h`, `--help`: show the help text.
+- `--version`: show the script version.
+
+Feed mode example (the key URL is derived from the feed URL directory):
+
+```sh
+sudo sh install-documentary-inventory-agent.sh \
+    --feed-url <feed-packages-adb-url>
+```
+
+Explicit key URL or local key file, and offline install:
+
+```sh
+sudo sh install-documentary-inventory-agent.sh \
+    --feed-url <feed-packages-adb-url> \
+    --key-url <feed-public-key-url>
+
+sudo sh install-documentary-inventory-agent.sh \
+    --feed-url <feed-packages-adb-url> \
+    --key-file /path/to/<feed-public-key>.pem
+
+sudo sh install-documentary-inventory-agent.sh \
+    --offline /path/to/documentary-inventory-agent-<version>.apk
+```
+
+Use `--dry-run` first to preview backups and commands. The script exits
+non-zero on failure, never uses `rm -rf` and cleans temporary files with
+`rm -f`.
+
 ## Uninstall
 
 ```sh
