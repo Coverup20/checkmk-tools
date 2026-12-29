@@ -218,35 +218,67 @@ release upgrade the package will not be reinstalled automatically by
 ## Signed feed build (make-feed.sh)
 
 `make-feed.sh` creates a signed apk-tools 3 ADB feed from the built package.
-The RSA signing key is generated on first run with `openssl` and kept outside
-the repository (default
+The signing key is generated on first run with `openssl` and kept outside the
+repository (default
 `${XDG_CONFIG_HOME:-$HOME/.config}/documentary-inventory-feed`; override with
-`DOC_INV_FEED_KEY_DIR`). The private key
-(`documentary-inventory-feed.rsa`, mode 0600) must never be committed or
-copied into the feed directory.
+`DOC_INV_FEED_KEY_DIR`). Never commit the private key or copy it into the
+feed directory.
+
+Key type is selected with `DOC_INV_FEED_KEY_TYPE` (default `rsa`):
+
+- `rsa`: RSA-3072 key; private `<KEY_NAME>.rsa`, public `<KEY_NAME>.pem`,
+  output directory `dist/feed/`.
+- `ecdsa`: ECDSA P-256 (`prime256v1`, OpenWrt-style) key; private
+  `<KEY_NAME>-ecdsa.key`, public `<KEY_NAME>-ecdsa.pem`, output directory
+  `dist/feed-ecdsa/`.
+
+`<KEY_NAME>` is `documentary-inventory-feed` unless `DOC_INV_FEED_KEY_NAME`
+is set. `FEED_DIR` overrides the output directory. The separate ECDSA names
+and directory keep an existing RSA feed untouched. Development test feeds
+live in `dist/feed/` (RSA) and `dist/feed-ecdsa/` (ECDSA); their private keys
+are kept outside the repository.
 
 ```sh
+# RSA feed (default) -> dist/feed/
+APK_BIN=/path/to/apktools/sbin/apk.static \
+DOC_INV_FEED_KEY_DIR=/path/to/private-keys \
+    ./make-feed.sh
+
+# ECDSA P-256 feed -> dist/feed-ecdsa/
+DOC_INV_FEED_KEY_TYPE=ecdsa \
 APK_BIN=/path/to/apktools/sbin/apk.static \
 DOC_INV_FEED_KEY_DIR=/path/to/private-keys \
     ./make-feed.sh
 ```
 
-Outputs in `dist/feed/`:
+Outputs in the selected feed directory:
 
 - `documentary-inventory-agent-0.4.0.apk` - package with an ADB SHA-512
   signature block added by `adbsign`.
-- `packages.adb` - signed ADB v3 index (schema `ndix`, description,
-  packages with name/version/hashes/arch; RSA SHA-512 signature block).
-- `documentary-inventory-feed.pem` - PEM public key (SubjectPublicKeyInfo)
-  to install in `/etc/apk/keys/`.
+- `packages.adb` - signed ADB v3 index (schema `indx`, description,
+  packages with name/version/hashes/arch).
+- RSA: `documentary-inventory-feed.pem`; ECDSA:
+  `documentary-inventory-feed-ecdsa.pem` - PEM public key
+  (SubjectPublicKeyInfo) to install in `/etc/apk/keys/`.
+
+Signature format (apk-tools 3 ADB, both key types): signature block
+`sig v00 h04` = version 0, SHA-512 hash, 16-byte public key identity followed
+by the signature. RSA-3072 produces a 384-byte signature; ECDSA P-256
+produces a DER-encoded ECDSA signature (~70-72 bytes). NethSecurity 8 stock
+keys (`openwrt-25.12.pem`, `public-key.pem`) are ECDSA P-256, and the same
+apk-tools 3 parser on NethSecurity 3.0.5 accepts both key types.
 
 Commands used by the script:
 
 ```sh
+# key generation (rsa or ecdsa)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out KEY
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out KEY
+openssl pkey -in KEY -pubout -out PUBLIC.pem
+# signing and verification (both key types)
 apk --allow-untrusted --sign-key KEY adbsign PKG.apk
 apk --allow-untrusted --sign-key KEY mkndx -d DESCRIPTION \
     -o packages.adb PKG.apk
-openssl pkey -in KEY -pubout -out documentary-inventory-feed.pem
 apk --keys-dir KEYS_DIR verify FILE
 ```
 
@@ -254,13 +286,14 @@ apk --keys-dir KEYS_DIR verify FILE
 unsigned input; `--sign-key` adds the new signature. The script finishes by
 verifying package and index with `apk --keys-dir` (fails on error).
 
-Using the feed on a NethSecurity 8 device:
+Using a feed on a NethSecurity 8 device:
 
-1. Copy `dist/feed/documentary-inventory-feed.pem` into `/etc/apk/keys/`.
-   APKv3 verifies signatures by public key identity, not by filename, so any
-   non-hidden `*.pem` filename works. Existing NethSecurity keys are named
-   `openwrt-25.12.pem` and `public-key.pem`; keys are loaded from
-   `/etc/apk/keys` and `/lib/apk/keys`.
+1. Copy the feed public key (`dist/feed/documentary-inventory-feed.pem` or
+   `dist/feed-ecdsa/documentary-inventory-feed-ecdsa.pem`) into
+   `/etc/apk/keys/`. APKv3 verifies signatures by public key identity, not
+   by filename, so any non-hidden `*.pem` filename works. Existing
+   NethSecurity keys are named `openwrt-25.12.pem` and `public-key.pem`;
+   keys are loaded from `/etc/apk/keys` and `/lib/apk/keys`.
 2. Add the feed index URL to `/etc/apk/repositories.d/customfeeds.list`, for
    example `http://<feed-host>/nsec8/packages.adb`. A local absolute path or
    `file://` URL is also accepted by apk.
@@ -271,8 +304,8 @@ With the feed URL in `customfeeds.list` and the public key installed,
 `ns-restore-extra-packages` (`apk update; apk add <pkg>`) can reinstall the
 package automatically after a major release upgrade.
 
-Local verification in a test root: copy `dist/feed/` into the root (for
-example as `/feed`), copy the public key into `etc/apk/keys/`, set
+Local verification in a test root: copy the feed directory into the root (for
+example as `/feed`), copy its public key into `etc/apk/keys/`, set
 `etc/apk/repositories` to `/feed/packages.adb`, then run `apk update` and
 `apk add documentary-inventory-agent` without `--allow-untrusted`.
 
