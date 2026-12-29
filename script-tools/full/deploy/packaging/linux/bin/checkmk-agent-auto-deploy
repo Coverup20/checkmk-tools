@@ -1,0 +1,143 @@
+#!/bin/sh
+# Non-interactive Checkmk agent + local checks auto deploy wrapper (no FRPC).
+VERSION="0.2.0"
+CONFIG_FILE="${CHECKMK_AGENT_AUTO_DEPLOY_CONFIG:-/etc/checkmk-agent-auto-deploy.conf}"
+LIB_DIR="/usr/local/lib/checkmk-agent-auto-deploy"
+DEPLOY_SCRIPT="$LIB_DIR/auto-deploy-checks.py"
+AGENT_BIN="/usr/bin/check_mk_agent"
+LOCAL_DIR="/usr/lib/check_mk_agent/local"
+
+usage() {
+    cat <<EOF
+Usage: checkmk-agent-auto-deploy [COMMAND] [OPTIONS]
+Commands:
+  install          Install Checkmk agent (if configured and missing) and deploy scripts (default)
+  install-agent    Install Checkmk agent only
+  deploy-scripts   Deploy Checkmk local check scripts only
+  status           Show agent and deployed scripts status
+Options:
+  --checkmk-url URL   Checkmk agents base URL (overrides CMK_AGENTS_URL)
+  --reinstall-agent   Reinstall/upgrade agent even when installed
+  --no-agent          Skip agent installation (with install)
+  --no-scripts        Skip script deployment (with install)
+  -h, --help          Show this help
+  --version           Show version
+Config: $CONFIG_FILE (CMK_AGENTS_URL, INSTALL_AGENT, REINSTALL_AGENT, DEPLOY_SCRIPTS)
+EOF
+}
+
+load_config() {
+    CMA_CMK_AGENTS_URL=""
+    CMA_INSTALL_AGENT=1
+    CMA_REINSTALL_AGENT=0
+    CMA_DEPLOY_SCRIPTS=1
+    if [ -r "$CONFIG_FILE" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*) continue ;; esac
+            key=${line%%=*}
+            val=${line#*=}
+            case "$val" in
+                \"*\") val=${val#\"}; val=${val%\"} ;;
+                \'*\') val=${val#\'}; val=${val%\'} ;;
+            esac
+            case "$key" in
+                CMK_AGENTS_URL) CMA_CMK_AGENTS_URL=$val ;;
+                INSTALL_AGENT) CMA_INSTALL_AGENT=$val ;;
+                REINSTALL_AGENT) CMA_REINSTALL_AGENT=$val ;;
+                DEPLOY_SCRIPTS) CMA_DEPLOY_SCRIPTS=$val ;;
+            esac
+        done < "$CONFIG_FILE"
+    fi
+    [ -n "${CMK_AGENTS_URL:-}" ] && CMA_CMK_AGENTS_URL=$CMK_AGENTS_URL
+    [ -n "${INSTALL_AGENT:-}" ] && CMA_INSTALL_AGENT=$INSTALL_AGENT
+    [ -n "${REINSTALL_AGENT:-}" ] && CMA_REINSTALL_AGENT=$REINSTALL_AGENT
+    [ -n "${DEPLOY_SCRIPTS:-}" ] && CMA_DEPLOY_SCRIPTS=$DEPLOY_SCRIPTS
+}
+
+agent_installed() { [ -x "$AGENT_BIN" ]; }
+
+install_agent() {
+    if agent_installed && [ "$CMA_REINSTALL_AGENT" != "1" ]; then
+        echo "Checkmk agent already installed: skip"
+        return 0
+    fi
+    if [ -z "$CMA_CMK_AGENTS_URL" ]; then
+        echo "CMK_AGENTS_URL not configured: skipping Checkmk agent install"
+        return 0
+    fi
+    echo "Installing Checkmk agent from configured URL..."
+    CMK_AGENTS_URL="$CMA_CMK_AGENTS_URL" python3 -B - "$DEPLOY_SCRIPT" <<'PY'
+import importlib.util
+import sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("auto_deploy_checks", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sys.exit(mod.install_agent_only())
+PY
+}
+
+deploy_scripts() {
+    if [ ! -f "$DEPLOY_SCRIPT" ]; then
+        echo "ERROR: missing $DEPLOY_SCRIPT" >&2
+        return 1
+    fi
+    echo "Deploying Checkmk local check scripts..."
+    python3 -B "$DEPLOY_SCRIPT" --install-all --yes
+}
+
+show_status() {
+    if agent_installed; then
+        echo "Checkmk agent: installed ($AGENT_BIN)"
+    else
+        echo "Checkmk agent: not installed"
+    fi
+    if [ -d "$LOCAL_DIR" ]; then
+        count=$(find "$LOCAL_DIR" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+        echo "Deployed local checks: $count ($LOCAL_DIR)"
+    else
+        echo "Deployed local checks: 0 ($LOCAL_DIR missing)"
+    fi
+}
+
+ACTION="install"
+LOADED=0
+for arg in "$@"; do
+    case "$arg" in
+        install|install-agent|deploy-scripts|status) ACTION=$arg ;;
+    esac
+done
+
+load_config
+LOADED=1
+if [ "$LOADED" = "1" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help) usage; exit 0 ;;
+            --version) echo "checkmk-agent-auto-deploy $VERSION"; exit 0 ;;
+            --reinstall-agent) CMA_REINSTALL_AGENT=1 ;;
+            --no-agent) CMA_INSTALL_AGENT=0 ;;
+            --no-scripts) CMA_DEPLOY_SCRIPTS=0 ;;
+            --checkmk-url) NEED_URL=1 ;;
+            --checkmk-url=*) CMA_CMK_AGENTS_URL=${arg#--checkmk-url=} ;;
+            https://*|http://*) [ "${NEED_URL:-0}" = "1" ] && CMA_CMK_AGENTS_URL=$arg && NEED_URL=0 ;;
+            -*) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
+        esac
+    done
+fi
+if [ "${NEED_URL:-0}" = "1" ]; then
+    echo "ERROR: --checkmk-url requires a URL" >&2
+    exit 2
+fi
+
+case "$ACTION" in
+    install)
+        rc=0
+        if [ "$CMA_INSTALL_AGENT" = "1" ]; then install_agent || rc=$?; fi
+        if [ "$rc" = "0" ] && [ "$CMA_DEPLOY_SCRIPTS" = "1" ]; then deploy_scripts || rc=$?; fi
+        exit "$rc"
+        ;;
+    install-agent) install_agent; exit $? ;;
+    deploy-scripts) deploy_scripts; exit $? ;;
+    status) show_status; exit 0 ;;
+esac

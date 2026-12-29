@@ -8,9 +8,9 @@
 # and prints a single JSON document (schema documentary-direct-collection-1)
 # on stdout. Missing tools are skipped gracefully.
 # Usage: documentary_inventory_linux.sh [HOSTNAME_OVERRIDE]
-# Version: 0.1.0
+# Version: 0.1.2
 
-VERSION="0.1.0"
+VERSION="0.1.2"
 
 # Internal field separator for tool output parsing (ASCII unit separator).
 US_CHAR=$(printf '\037')
@@ -440,7 +440,7 @@ if have dpkg-query; then
     fi
 fi
 if [ -z "$pkg_type" ] && have rpm; then
-    pkg_data=$(rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n' 2>/dev/null || true)
+    pkg_data=$(rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{INSTALLTIME}\n' 2>/dev/null || true)
     if [ -n "$pkg_data" ]; then
         pkg_type="rpm"
     fi
@@ -471,9 +471,49 @@ if [ -n "$pkg_type" ] && [ -n "$pkg_data" ]; then
         while read -r p_name p_version p_rest; do
             [ -n "$p_name" ] || continue
             if [ "$first" -eq 1 ]; then first=0; sep=""; else sep=","; fi
-            printf '%s{"name":"%s","version":"%s","package_type":"%s"}' \
-                "$sep" "$(json_escape "$p_name")" "$(json_escape "$p_version")" \
-                "$(json_escape "$pkg_type")"
+            p_install=""
+            case "$pkg_type" in
+                rpm)
+                    case "${p_rest-}" in
+                        ''|*[!0-9]*) ;;
+                        *)
+                            if [ "$p_rest" -gt 0 ] 2>/dev/null; then
+                                p_install=$p_rest
+                            fi
+                            ;;
+                    esac
+                    ;;
+                dpkg)
+                    p_info=""
+                    for p_cand in "/var/lib/dpkg/info/${p_name}.list" \
+                        "/var/lib/dpkg/info/${p_name}:"*.list; do
+                        if [ -f "$p_cand" ]; then
+                            p_info=$p_cand
+                            break
+                        fi
+                    done
+                    if [ -n "$p_info" ] && have stat; then
+                        p_mtime=$(stat -c %Y "$p_info" 2>/dev/null || true)
+                        case "$p_mtime" in
+                            ''|*[!0-9]*) ;;
+                            *)
+                                if [ "$p_mtime" -gt 0 ] 2>/dev/null; then
+                                    p_install=$p_mtime
+                                fi
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+            if [ -n "$p_install" ]; then
+                printf '%s{"name":"%s","version":"%s","package_type":"%s","install_date":%s}' \
+                    "$sep" "$(json_escape "$p_name")" "$(json_escape "$p_version")" \
+                    "$(json_escape "$pkg_type")" "$p_install"
+            else
+                printf '%s{"name":"%s","version":"%s","package_type":"%s"}' \
+                    "$sep" "$(json_escape "$p_name")" "$(json_escape "$p_version")" \
+                    "$(json_escape "$pkg_type")"
+            fi
         done
     }
 fi

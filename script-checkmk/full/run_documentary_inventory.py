@@ -15,6 +15,7 @@ Environment:
   DOCUMENTARY_MAIL_FROM     sender address (default documentary-inventory@localhost)
   DOCUMENTARY_MAIL_SUBJECT  subject prefix (default Inventario hardware e software)
   DOCUMENTARY_MAIL_ENABLED  set to 0 to explicitly disable sending
+  DOCUMENTARY_MAIL_BIN      path to GNU Mailutils mail binary (default /usr/bin/mail)
 """
 
 import json
@@ -23,7 +24,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SITE_ROOT = os.environ.get("OMD_ROOT") or os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 SITE_NAME = os.environ.get("OMD_SITE") or os.path.basename(SITE_ROOT)
@@ -37,6 +38,7 @@ MAX_SOURCE_AGE_HOURS = 840
 DEFAULT_MAIL_FROM = "documentary-inventory@localhost"
 DEFAULT_MAIL_SUBJECT = "Inventario hardware e software"
 MAIL_TIMEOUT = 120
+DEFAULT_MAIL_BIN = "/usr/bin/mail"
 
 
 def previous_inventory():
@@ -164,7 +166,10 @@ def send_inventory_mail():
     sender = os.environ.get("DOCUMENTARY_MAIL_FROM", "").strip() or DEFAULT_MAIL_FROM
     subject_prefix = os.environ.get("DOCUMENTARY_MAIL_SUBJECT", "").strip() or DEFAULT_MAIL_SUBJECT
     subject = f"{subject_prefix} - {run_id}"
-    command = ["mail", "-r", sender, "-s", subject, "-A", pdf_path, mail_to]
+    mail_bin = os.environ.get("DOCUMENTARY_MAIL_BIN", "").strip()
+    if not mail_bin:
+        mail_bin = DEFAULT_MAIL_BIN if os.access(DEFAULT_MAIL_BIN, os.X_OK) else (shutil.which("mail") or "mail")
+    command = [mail_bin, "-r", sender, "-s", subject, "-A", pdf_path, mail_to]
     try:
         result = subprocess.run(
             command, input=body, text=True, capture_output=True, timeout=MAIL_TIMEOUT,

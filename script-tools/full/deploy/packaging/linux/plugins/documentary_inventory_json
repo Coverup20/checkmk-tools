@@ -1,0 +1,8 @@
+#!/bin/sh
+# Emit the documentary inventory collector snapshot as a Checkmk agent section.
+SNAPSHOT="${DOCUMENTARY_SNAPSHOT:-/var/lib/documentary-inventory/$(uname -n).json}"
+if [ ! -r "$SNAPSHOT" ]; then
+    exit 0
+fi
+printf '%s\n' '<<<documentary_inventory_json>>>'
+cat "$SNAPSHOT"

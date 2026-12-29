@@ -1,0 +1,4 @@
+/etc/checkmk-agent-auto-deploy.conf
+/etc/check_mk/documentary_services.cfg
+/etc/check_mk/mk_inventory.cfg
+/etc/documentary-inventory-agent.conf

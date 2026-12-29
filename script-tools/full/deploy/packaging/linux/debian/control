@@ -1,0 +1,12 @@
+Package: checkmk-agent-auto-deploy
+Version: 0.2.0
+Architecture: all
+Maintainer: Checkmk Tools Maintainers <maintainers@example.invalid>
+Section: admin
+Priority: optional
+Depends: python3
+Recommends: curl, ca-certificates
+Description: Non-interactive Checkmk agent, local checks and documentary inventory deploy
+ Installs the Checkmk Linux agent package when missing, deploys the repository
+ Checkmk local check scripts, and installs the documentary hardware/software
+ inventory plugins, collector, schedule timer and configuration. No FRPC support.
