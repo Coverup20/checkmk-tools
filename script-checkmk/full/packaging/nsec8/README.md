@@ -8,11 +8,11 @@ APK package for the standalone documentary inventory collector on NethSecurity
 | Field | Value |
 | --- | --- |
 | Package name | `documentary-inventory-agent` |
-| Version | `0.4.0` |
+| Version | `0.5.0` |
 | Architecture | `noarch` |
 | Format | apk-tools 3 ADB package (`.apk`, `ADBd` header) |
 | License | `GPL-2.0-only` |
-| Output | `dist/documentary-inventory-agent-0.4.0.apk` + `.sha256` |
+| Output | `dist/documentary-inventory-agent-0.5.0.apk` + `.sha256` |
 | Signing | Unsigned (`--allow-untrusted` for tests; see Production feed) |
 
 ## Package contents
@@ -61,12 +61,44 @@ SCHEDULE_MONTHS=1       # every N months (1-12)
 SCHEDULE_ANCHOR=        # YYYY-MM anchor month; empty = every month
 COLLECT_ENABLED=1       # local collector JSON snapshot enable
 HOSTNAME_OVERRIDE=
+# PUSH_ENABLED=1       # 1 = push the snapshot after collection
+# PUSH_DESTINATION=    # user@host ssh destination (empty = no push)
+# PUSH_PORT=22         # ssh TCP port
+# PUSH_KEY=/mnt/data/documentary-inventory/ssh/id_ed25519
 ```
 
 Semantics are identical to the Linux package: a new collection runs once per
 scheduled occurrence (`.last_success` stamp), the day is clamped to the last
 day of shorter months, and an invalid/missing schedule falls back to a 30-day
 interval. `COLLECT_ENABLED=0` disables the local snapshot.
+
+### Snapshot push over SSH
+
+The push settings are disabled by default. When `PUSH_ENABLED=1` and
+`PUSH_DESTINATION` is non-empty, after a successful collection and
+`.last_success` update `collect.sh` sends the JSON snapshot to the remote
+host with the Dropbear/BusyBox `ssh` client:
+
+```sh
+timeout 120 ssh -y -i "$PUSH_KEY" -p "$PUSH_PORT" \
+    "$PUSH_DESTINATION" < <hostname>.json
+```
+
+- `PUSH_ENABLED`: `1` enables the push, default `0`.
+- `PUSH_DESTINATION`: ssh destination, for example `user@host`; empty
+  disables the push.
+- `PUSH_PORT`: ssh TCP port, default `22` (must be numeric, 1-65535).
+- `PUSH_KEY`: private key path, default
+  `/mnt/data/documentary-inventory/ssh/id_ed25519`; must be readable by
+  root.
+- `timeout 120` is used when the `timeout` applet is available.
+- `-y` accepts an unknown host key (Dropbear/BusyBox `ssh`).
+
+On success the current epoch is written to `.last_push` and any previous
+`.last_push_error` is removed. Push failures (unreadable key, invalid port,
+ssh error or timeout) write the error message to `.last_push_error` and do
+not change the collector exit status (collection already succeeded). The
+cron line redirects output to `/dev/null`, and push paths print nothing.
 
 The administrative CLI is installed at
 `/usr/local/bin/documentary-inventory-schedule`:
@@ -161,8 +193,8 @@ APK_BIN=/path/to/apktools/sbin/apk.static ./build.sh
 `build.sh` packages the shared collector `../../documentary_inventory_linux.sh`,
 the schedule library and CLI from `../linux/`, the NSec8 `collect.sh`, the
 configuration, keep.d entry, generated APK metadata and the maintainer
-scripts. It writes `dist/documentary-inventory-agent-0.4.0.apk` and
-`dist/documentary-inventory-agent-0.4.0.apk.sha256` (format
+scripts. It writes `dist/documentary-inventory-agent-0.5.0.apk` and
+`dist/documentary-inventory-agent-0.5.0.apk.sha256` (format
 `<sha256> *<filename>`). The build is offline once the apk-tools binary is
 available. Note: WSL does not see the Windows `V:` drive by default, so run the
 build from a copy of the tree on a Linux filesystem and copy `dist/` back.
@@ -172,7 +204,7 @@ build from a copy of the tree on a Linux filesystem and copy `dist/` back.
 On a disposable NethSecurity 8 VM (never on a production host), as root:
 
 ```sh
-apk add --allow-untrusted /path/to/documentary-inventory-agent-0.4.0.apk
+apk add --allow-untrusted /path/to/documentary-inventory-agent-0.5.0.apk
 
 apk info -a documentary-inventory-agent
 ls -l /usr/local/lib/documentary-inventory/ \
@@ -253,7 +285,7 @@ DOC_INV_FEED_KEY_DIR=/path/to/private-keys \
 
 Outputs in the selected feed directory:
 
-- `documentary-inventory-agent-0.4.0.apk` - package with an ADB SHA-512
+- `documentary-inventory-agent-0.5.0.apk` - package with an ADB SHA-512
   signature block added by `adbsign`.
 - `packages.adb` - signed ADB v3 index (schema `indx`, description,
   packages with name/version/hashes/arch).

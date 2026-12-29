@@ -12,8 +12,13 @@
 # exits silently when collection is disabled or not due since the last
 # successful run (.last_success stamp).
 # When no valid schedule is configured it falls back to a 30-day interval.
+# After a successful collection, if PUSH_ENABLED=1 and PUSH_DESTINATION is
+# set in the config file, the snapshot is pushed over SSH (Dropbear/BusyBox
+# ssh) using PUSH_KEY and PUSH_PORT. Push failures are recorded in
+# .last_push_error and never fail the collection; success writes .last_push.
 
-VERSION="0.4.0"
+# shellcheck disable=SC2034  # package version metadata
+VERSION="0.5.0"
 
 CONFIG_FILE="${DOCUMENTARY_INVENTORY_CONFIG:-/etc/documentary-inventory-agent.conf}"
 LEGACY_CONFIG_FILE="${DOCUMENTARY_LEGACY_CONFIG:-/etc/default/documentary-inventory-collect}"
@@ -31,6 +36,66 @@ FALLBACK_INTERVAL="${DOCUMENTARY_COLLECT_INTERVAL:-2592000}"
 case "$FALLBACK_INTERVAL" in
     ''|*[!0-9]*) FALLBACK_INTERVAL=2592000 ;;
 esac
+
+# Read a key=value setting from the config file (optional trailing # comment,
+# surrounding spaces and quotes are stripped). Prints nothing when absent.
+di_config_value() {
+    _cv_key=$1
+    [ -r "$CONFIG_FILE" ] || return 0
+    awk -v key="$_cv_key" '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            sub(/#.*/, "", line)
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            if (line == "" || index(line, "=") == 0) next
+            if (line ~ /^export[[:space:]]+/) {
+                sub(/^export[[:space:]]+/, "", line)
+            }
+            pos = index(line, "=")
+            k = substr(line, 1, pos - 1)
+            v = substr(line, pos + 1)
+            sub(/^[[:space:]]+/, "", k)
+            sub(/[[:space:]]+$/, "", k)
+            sub(/^[[:space:]]+/, "", v)
+            sub(/[[:space:]]+$/, "", v)
+            if (length(v) >= 2) {
+                first = substr(v, 1, 1)
+                last = substr(v, length(v), 1)
+                if ((first == "\"" && last == "\"") || \
+                    (first == "\047" && last == "\047")) {
+                    v = substr(v, 2, length(v) - 2)
+                }
+            }
+            if (k == key) val = v
+        }
+        END { printf "%s", val }
+    ' "$CONFIG_FILE" 2>/dev/null
+}
+
+PUSH_ENABLED="${DOCUMENTARY_PUSH_ENABLED:-}"
+if [ -z "$PUSH_ENABLED" ]; then
+    PUSH_ENABLED=$(di_config_value PUSH_ENABLED)
+fi
+[ -n "$PUSH_ENABLED" ] || PUSH_ENABLED=0
+
+PUSH_DESTINATION="${DOCUMENTARY_PUSH_DESTINATION:-}"
+if [ -z "$PUSH_DESTINATION" ]; then
+    PUSH_DESTINATION=$(di_config_value PUSH_DESTINATION)
+fi
+
+PUSH_PORT="${DOCUMENTARY_PUSH_PORT:-}"
+if [ -z "$PUSH_PORT" ]; then
+    PUSH_PORT=$(di_config_value PUSH_PORT)
+fi
+[ -n "$PUSH_PORT" ] || PUSH_PORT=22
+
+PUSH_KEY="${DOCUMENTARY_PUSH_KEY:-}"
+if [ -z "$PUSH_KEY" ]; then
+    PUSH_KEY=$(di_config_value PUSH_KEY)
+fi
+[ -n "$PUSH_KEY" ] || PUSH_KEY="/mnt/data/documentary-inventory/ssh/id_ed25519"
 
 if [ ! -r "$SCHEDULE_LIB" ]; then
     echo "documentary-inventory-collect: schedule library not readable: $SCHEDULE_LIB" >&2
@@ -109,8 +174,17 @@ chmod 0755 "$STATE_DIR" 2>/dev/null || true
 out_file="$STATE_DIR/$snapshot_host.json"
 tmp_file="$STATE_DIR/.$snapshot_host.json.tmp.$$"
 stamp_tmp="$STATE_DIR/.last_success.tmp.$$"
+push_err_tmp="$STATE_DIR/.last_push_error.tmp.$$"
+push_stamp_tmp="$STATE_DIR/.last_push.tmp.$$"
+push_error_file="$STATE_DIR/.last_push_error"
 
-trap 'rm -f -- "$tmp_file" "$stamp_tmp" 2>/dev/null || true' 0
+write_push_error() {
+    printf '%s\n' "$1" > "$push_err_tmp" 2>/dev/null || return 0
+    chmod 0640 "$push_err_tmp" 2>/dev/null || true
+    mv -f "$push_err_tmp" "$push_error_file" 2>/dev/null || true
+}
+
+trap 'rm -f -- "$tmp_file" "$stamp_tmp" "$push_err_tmp" "$push_stamp_tmp" 2>/dev/null || true' 0
 trap 'exit 1' HUP INT TERM
 
 if [ -n "$collector_arg" ]; then
@@ -131,4 +205,53 @@ mv -f "$tmp_file" "$out_file" || exit 1
 printf '%s\n' "$now" > "$stamp_tmp" || exit 1
 chmod 0644 "$stamp_tmp" || exit 1
 mv -f "$stamp_tmp" "$STAMP_FILE" || exit 1
+
+# Optional push of the snapshot over SSH after a successful collection.
+# Push problems never change the collection exit status (always 0 here).
+if [ "$PUSH_ENABLED" = "1" ] && [ -n "$PUSH_DESTINATION" ]; then
+    if [ ! -r "$PUSH_KEY" ]; then
+        write_push_error "PUSH_KEY not readable: $PUSH_KEY"
+        exit 0
+    fi
+    case "$PUSH_PORT" in
+        ''|*[!0-9]*)
+            write_push_error "invalid PUSH_PORT: $PUSH_PORT"
+            exit 0
+            ;;
+    esac
+    while :; do
+        case "$PUSH_PORT" in
+            0?*) PUSH_PORT=${PUSH_PORT#0} ;;
+            *) break ;;
+        esac
+    done
+    if [ "$PUSH_PORT" -lt 1 ] || [ "$PUSH_PORT" -gt 65535 ]; then
+        write_push_error "invalid PUSH_PORT: $PUSH_PORT"
+        exit 0
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 120 ssh -y -i "$PUSH_KEY" -p "$PUSH_PORT" \
+            "$PUSH_DESTINATION" < "$out_file" >/dev/null 2>"$push_err_tmp"
+        push_rc=$?
+    else
+        ssh -y -i "$PUSH_KEY" -p "$PUSH_PORT" \
+            "$PUSH_DESTINATION" < "$out_file" >/dev/null 2>"$push_err_tmp"
+        push_rc=$?
+    fi
+    if [ "$push_rc" -eq 0 ]; then
+        if printf '%s\n' "$now" > "$push_stamp_tmp" && \
+            chmod 0644 "$push_stamp_tmp" && \
+            mv -f "$push_stamp_tmp" "$STATE_DIR/.last_push"; then
+            rm -f -- "$push_error_file"
+        else
+            write_push_error "cannot write $STATE_DIR/.last_push"
+        fi
+    else
+        if [ ! -s "$push_err_tmp" ]; then
+            printf 'ssh exited with status %s\n' "$push_rc" > "$push_err_tmp"
+        fi
+        chmod 0640 "$push_err_tmp" 2>/dev/null || true
+        mv -f "$push_err_tmp" "$push_error_file" 2>/dev/null || true
+    fi
+fi
 exit 0

@@ -6,8 +6,8 @@
 # (NethSecurity 8 / OpenWrt, apk-tools 3, ADB package format v3).
 # Usage: ./build.sh
 # Outputs:
-#   dist/documentary-inventory-agent-0.4.0.apk
-#   dist/documentary-inventory-agent-0.4.0.apk.sha256
+#   dist/documentary-inventory-agent-0.5.0.apk
+#   dist/documentary-inventory-agent-0.5.0.apk.sha256
 #
 # Requirements:
 #   - apk-tools >= 3.0 with the mkpkg applet. Set APK_BIN to the binary path
@@ -19,13 +19,13 @@
 #     re-exec itself under `unshare -r` (unprivileged user namespace) when
 #     available.
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 PACKAGE="documentary-inventory-agent"
 ARCH="noarch"
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-SOURCE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LINUX_PACKAGING_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../linux" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+SOURCE_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd)
+LINUX_PACKAGING_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/../linux" && pwd)
 DIST_DIR="$SCRIPT_DIR/dist"
 WORK_DIR=""
 APK_BIN_RESOLVED=""
