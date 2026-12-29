@@ -11,7 +11,7 @@
 #          <KEY_NAME>-ecdsa.key, public <KEY_NAME>-ecdsa.pem,
 #          output directory dist/feed-ecdsa/ (override with FEED_DIR)
 # Outputs per feed directory:
-#   documentary-inventory-agent-0.4.0.apk  package signed with adbsign
+#   documentary-inventory-agent-0.5.0.apk  package signed with adbsign
 #   packages.adb                           signed ADB index (mkndx)
 #   <public key>.pem                       PEM public key for /etc/apk/keys
 #
@@ -29,7 +29,7 @@
 #   - openssl (key generation and public key derivation)
 #   - sha256sum, awk
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 PACKAGE="documentary-inventory-agent"
 KEY_NAME="${DOC_INV_FEED_KEY_NAME:-documentary-inventory-feed}"
 KEY_TYPE="${DOC_INV_FEED_KEY_TYPE:-rsa}"
@@ -56,7 +56,7 @@ Build a signed apk-tools 3 feed from:
   $SRC_APK
 
 Outputs (dist/feed for rsa, dist/feed-ecdsa for ecdsa):
-  <feed>/documentary-inventory-agent-0.4.0.apk
+  <feed>/documentary-inventory-agent-0.5.0.apk
   <feed>/packages.adb
   <feed>/<public key>.pem
 
