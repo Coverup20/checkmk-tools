@@ -75,11 +75,14 @@ root unless stated otherwise.
 
 - `script-checkmk/full/documentary_inventory_linux.sh` (0.1.2, Linux collector
   including `install_date` for dpkg and rpm packages).
-- `script-checkmk/full/run_documentary_inventory.py` (0.2.1, monthly report
-  runner with optional mail delivery through `/usr/bin/mail` GNU Mailutils).
+- `script-checkmk/full/run_documentary_inventory.py` (0.2.2, monthly report
+  runner with optional mail delivery through `/usr/bin/mail` GNU Mailutils and
+  client label from `DOCUMENTARY_CLIENT`).
 - `script-checkmk/full/check_documentary_inventory.py` (0.3.1, inventory
   exporter).
-- `script-checkmk/full/documentary_inventory_pdf.py` (0.3.0, PDF renderer).
+- `script-checkmk/full/documentary_inventory_pdf.py` (0.4.0, monochrome PDF
+  renderer with host KPI strip, client name in the title and data-protection
+  notice).
 - `script-tools/full/deploy/auto-deploy-checks.py` (2.1.0, script deploy core).
 - `script-tools/full/installation/install-checkmk-agent-linux.py` (full
   installer with optional repo and auto-sync; not used by these packages).

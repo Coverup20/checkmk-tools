@@ -16,6 +16,7 @@ Environment:
   DOCUMENTARY_MAIL_SUBJECT  subject prefix (default Inventario hardware e software)
   DOCUMENTARY_MAIL_ENABLED  set to 0 to explicitly disable sending
   DOCUMENTARY_MAIL_BIN      path to GNU Mailutils mail binary (default /usr/bin/mail)
+  DOCUMENTARY_CLIENT        client name shown on the PDF cover (default site name)
 """
 
 import json
@@ -24,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SITE_ROOT = os.environ.get("OMD_ROOT") or os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 SITE_NAME = os.environ.get("OMD_SITE") or os.path.basename(SITE_ROOT)
@@ -196,6 +197,7 @@ def main():
         sys.executable, EXPORTER, "--site", SITE_NAME, "--livestatus",
         "--output-dir", OUT_DIR, "--formats", "json,pdf,csv",
         "--language", "it", "--document-title", "Inventario hardware e software",
+        "--client", os.environ.get("DOCUMENTARY_CLIENT", "").strip() or SITE_NAME,
         "--max-source-age-hours", str(MAX_SOURCE_AGE_HOURS),
         "--direct-collection-dir", DIRECT_COLLECTION_DIR,
         "--ignore-hosts", IGNORE_HOSTS,
