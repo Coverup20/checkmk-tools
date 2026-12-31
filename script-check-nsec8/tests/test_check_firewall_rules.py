@@ -50,6 +50,13 @@ def test_count_nft_rulesets_counts_ct_dispatch_rules(monkeypatch):
 
     assert err is None
     assert result == {"tables": 1, "chains": 2, "rules": 2}
+    assert isinstance(subprocess.run, MagicMock)
+    subprocess.run.assert_called_once_with(
+        ["/usr/sbin/nft", "-j", "-t", "list", "ruleset"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
 
 
 def test_count_nft_rulesets_reports_error_on_nonzero_exit(monkeypatch):

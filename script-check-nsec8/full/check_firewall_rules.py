@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 SERVICE = "Firewall.Rules"
 
 
@@ -33,8 +33,8 @@ def find_nft():
 
 
 def count_nft_rulesets(nft_bin):
-    """Use `nft -j list ruleset` (structured JSON) to count tables, chains,
-    and rules precisely - avoids fragile text-heuristics that undercount
+    """Use `nft -j -t list ruleset` (structured JSON, terse mode omitting set
+    elements) to count tables, chains, and rules precisely - avoids fragile text-heuristics that undercount
     real rules (e.g. any rule statement starting with "ct ", such as the
     fw4-generated `ct state vmap { established: accept, ... }` dispatch
     rules present in nearly every real ruleset, was previously never
@@ -42,7 +42,7 @@ def count_nft_rulesets(nft_bin):
     """
     try:
         result = subprocess.run(
-            [nft_bin, "-j", "list", "ruleset"],
+            [nft_bin, "-j", "-t", "list", "ruleset"],
             capture_output=True, text=True, timeout=15
         )
         if result.returncode != 0:
